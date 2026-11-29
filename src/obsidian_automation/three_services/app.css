@@ -155,9 +155,8 @@ footer{color:var(--dim)}
 
 /* ---- In-page dialogs (settings, warnings) in the NERV manner; no browser alert boxes. ---- */
 .gear{display:inline-flex;align-items:center;gap:7px}
-.gear-icon{display:inline-block;width:1.15em;height:1.15em;background:currentColor;
-  -webkit-mask:var(--gear) center/contain no-repeat;mask:var(--gear) center/contain no-repeat;
-  --gear:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='miter'/><circle cx='12' cy='12' r='3.2' fill='none' stroke='black' stroke-width='1.8'/><path d='M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5' stroke='black' stroke-width='1.8' fill='none'/></svg>")}
+.gear-icon{display:inline-flex;width:1.2em;height:1.2em;flex:0 0 auto}
+.gear-icon svg{width:100%;height:100%}
 dialog.eva-dialog{max-width:min(560px,calc(100vw - 28px));width:100%;padding:22px 22px 18px;color:var(--text);
   background:linear-gradient(160deg,rgba(16,19,42,.98),rgba(9,10,22,.99));border:1px solid var(--nerv);border-radius:0;
   clip-path:polygon(16px 0,100% 0,100% calc(100% - 16px),calc(100% - 16px) 100%,0 100%,0 16px);
@@ -190,3 +189,11 @@ details.bootstrap .muted{margin:8px 0 12px}
 .knowledge-settings .actions{grid-column:1/-1;margin-top:0}
 .panel h3{margin:20px 0 8px}
 .panel .feedback:empty{min-height:0;margin:0}
+
+/* Settings dialogs can be tall (Core Promotion also holds the initial checkpoint); logs scroll. */
+dialog.eva-dialog{max-height:calc(100vh - 36px);overflow-y:auto}
+dialog.eva-log{max-width:min(720px,calc(100vw - 28px))}
+dialog.eva-log #knowledge-runs,dialog.eva-log #project-status-runs{max-height:60vh;overflow-y:auto}
+dialog.eva-log p{margin:0 0 8px;font-family:var(--mono);font-size:12.5px;letter-spacing:.02em;overflow-wrap:anywhere}
+section.bootstrap{margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
+section.bootstrap h3{margin:0 0 6px;font-size:15px}

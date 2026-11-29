@@ -537,3 +537,16 @@ test("generic HTTPS root registration does not advertise Nextcloud picker or ino
   assert.equal(el("vault-root-candidate").disabled,true);
   assert.equal(el("vault-enrollment-status").dataset.state,"verified");
 });
+
+test("the initial checkpoint form is part of the Core Promotion settings dialog, and every gear carries an inline SVG", () => {
+  const html = fs.readFileSync("src/obsidian_automation/three_services/index.html", "utf8");
+  const dialog = html.match(/<dialog class="eva-dialog" id="core-promotion-dialog"[\s\S]*?<\/dialog>/)[0];
+  for (const id of ["core-promotion-bootstrap-section", "core-promotion-baseline", "core-promotion-bootstrap",
+                    "core-promotion-policy", "core-promotion-checkpoint-status"]) {
+    assert.ok(dialog.includes(`id="${id}"`), id + " is inside the dialog");
+  }
+  const article = html.match(/<article class="service" data-service="core-promotion"[\s\S]*?<\/article>/)[0];
+  assert.equal(article.replace(dialog, "").includes("core-promotion-baseline"), false);
+  assert.equal(html.includes("<details class=\"bootstrap\""), false);
+  assert.equal(html.match(/class="gear-icon" aria-hidden="true"><svg/g)?.length, 3);
+});

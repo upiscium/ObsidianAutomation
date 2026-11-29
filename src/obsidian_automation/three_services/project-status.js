@@ -1,4 +1,4 @@
-/* Project updater panel (B3-lite). Count-only: never shows note names, repository
+/* Project Updater panel (B3-lite). Count-only: never shows note names, repository
    names or text. Rendered only when the server was started with --project-status-ui.
    A run reads the Project notes and GitHub and changes the status line of the notes
    whose rule says so; the schedule is off until switched on here. */
@@ -68,24 +68,36 @@
   const settingsForm = el("div", {id: "project-status-settings", className: "knowledge-settings"},
     [fInterval.node, fPerRun.node, fPerDay.node, fCooldown.node, fWindow.node, fAnchor.node]);
   const dialog = el("dialog", {className: "eva-dialog", id: "project-status-dialog"}, [
-    el("div", {className: "eva-dialog-head"}, [text("span", "CONFIG", {className: "eva-tag"}), text("h2", "Project updater")]),
+    el("div", {className: "eva-dialog-head"}, [text("span", "CONFIG", {className: "eva-tag"}), text("h2", "Project Updater")]),
     enabledLabel, settingsForm, dialogMessage,
     el("div", {className: "actions"}, [saveButton, closeButton])
   ]);
   const gearButton = el("button", {className: "outline gear", id: "project-status-config", type: "button"},
-    [text("span", "", {className: "gear-icon"}), text("span", "設定")]);
+    [gearIcon(), text("span", "設定")]);
   const runButton = text("button", "Run once", {id: "project-status-apply", className: "outline"});
   const runsBox = el("div", {id: "project-status-runs"});
+  const logClose = text("button", "閉じる", {className: "outline", type: "button"});
+  const logDialog = el("dialog", {className: "eva-dialog eva-log", id: "project-status-log-dialog"}, [
+    el("div", {className: "eva-dialog-head"}, [text("span", "LOG", {className: "eva-tag"}), text("h2", "Project Updater")]),
+    runsBox, el("div", {className: "actions"}, [logClose])
+  ]);
+  const logButton = text("button", "ログ", {className: "outline", id: "project-status-log", type: "button"});
 
   const panel = el("section", {className: "connections panel", id: "project-status"}, [
-    el("div", {className: "service-header"}, [text("h2", "Project updater")]),
+    el("div", {className: "service-header"}, [text("h2", "Project Updater")]),
     message, statusBox,
-    el("div", {className: "actions"}, [runButton, gearButton]),
-    text("h3", "直近の実行"), runsBox, dialog
+    el("div", {className: "actions"}, [runButton, gearButton, logButton]),
+    dialog, logDialog
   ]);
   panel.hidden = true;
   mount.appendChild(panel);
 
+  // A fixed inline SVG (a hexagon with a cog): no stylesheet image, so it shows in every browser.
+  function gearIcon() {
+    const span = text("span", "", {className: "gear-icon"});
+    span.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg>';
+    return span;
+  }
   const openDialog = () => { if (dialog.showModal) { if (!dialog.open) dialog.showModal(); } else dialog.open = true; };
   const closeDialog = () => { if (dialog.close) dialog.close(); else dialog.open = false; };
 
@@ -169,6 +181,8 @@
     await refresh();
   });
   gearButton.addEventListener("click", openDialog);
+  logButton.addEventListener("click", () => { if (logDialog.showModal) { if (!logDialog.open) logDialog.showModal(); } else logDialog.open = true; });
+  logClose.addEventListener("click", () => { if (logDialog.close) logDialog.close(); else logDialog.open = false; });
   closeButton.addEventListener("click", closeDialog);
   for (const f of [fInterval, fPerRun, fPerDay, fCooldown, fWindow, fAnchor]) {
     f.input.addEventListener("input", () => { settingsForm.dirty = true; });
