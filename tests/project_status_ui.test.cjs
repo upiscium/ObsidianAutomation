@@ -66,7 +66,7 @@ test("the enabled panel shows the state and count-only run summaries, without de
   })});
   assert.equal(panel.hidden, false);
   assert.equal(panel.tag, "section");
-  assert.match(allText(panel), /Project updater/);
+  assert.match(allText(panel), /Project Updater/);
   const text = allText(find(panel, "project-status-status"));
   assert.match(text, /定期実行\|オン/);
   assert.match(text, /今日の変更\|1 件/);
@@ -152,4 +152,27 @@ test("a value that is not a whole number or an interval under 60 minutes is not 
   await tick();
   assert.deepEqual(sent, []);
   assert.match(find(panel, "project-status-message").textContent, /値を確認してください/);
+});
+
+test("recent runs live in a log dialog opened by the log button, not in the panel", async () => {
+  const {panel} = await mount({status: enabled({
+    recent_runs: [{run_id: "p", trigger: "scheduled", mode: "apply", status: "ok", error_code: null,
+      created: 1800000000, completed: 1800000100,
+      counts: {mode: "apply", watched: 8, planned: 1, applied: 1, held: {unchanged: 7}, failed: {}}}]
+  })});
+  assert.equal(find(panel, "project-status-log").textContent, "ログ");
+  const dialog = find(panel, "project-status-log-dialog");
+  assert.equal(dialog.tag, "dialog");
+  assert.ok(find(dialog, "project-status-runs"));
+  assert.equal(panel.children.filter((c) => c.tag === "h3" && /直近の実行/.test(c.textContent)).length, 0);
+  find(panel, "project-status-log").listeners.click();
+  assert.equal(dialog.open, true);
+  assert.match(allText(find(dialog, "project-status-runs")), /完了 \/ 定期 \/ 書き込みあり/);
+});
+
+test("the gear button carries an inline SVG icon", async () => {
+  const {panel} = await mount({status: enabled()});
+  const icon = find(panel, "project-status-config").children[0];
+  assert.equal(icon.className, "gear-icon");
+  assert.match(icon.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/);
 });

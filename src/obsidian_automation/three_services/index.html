@@ -24,7 +24,7 @@
     <article class="service" data-service="snapshot" aria-labelledby="snapshot-title">
       <div class="service-header"><h2 id="snapshot-title">Snapshot</h2><span class="status" id="snapshot-status">確認中</span></div>
       <dl><dt>Status</dt><dd id="snapshot-configured">—</dd><dt>Last run</dt><dd id="snapshot-last">—</dd><dt>Next run</dt><dd id="snapshot-next">—</dd></dl>
-      <div class="actions"><button id="snapshot-run" class="outline" disabled>Run Once</button><button type="button" id="snapshot-config" class="outline gear" data-dialog="snapshot-dialog"><span class="gear-icon" aria-hidden="true"></span>設定</button></div>
+      <div class="actions"><button id="snapshot-run" class="outline" disabled>Run Once</button><button type="button" id="snapshot-config" class="outline gear" data-dialog="snapshot-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="snapshot-message" role="status"></p>
       <dialog class="eva-dialog" id="snapshot-dialog" aria-labelledby="snapshot-dialog-title">
         <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="snapshot-dialog-title">Snapshot</h2></div>
@@ -45,14 +45,8 @@
     <article class="service" data-service="core-promotion" aria-labelledby="promotion-title">
       <div class="service-header"><h2 id="promotion-title">Core Promotion</h2><span class="status" id="core-promotion-status">確認中</span></div>
       <dl><dt>Status</dt><dd id="core-promotion-configured">—</dd><dt>Last run</dt><dd id="core-promotion-last">—</dd><dt>Next run</dt><dd id="core-promotion-next">—</dd></dl>
-      <div class="actions"><button id="core-promotion-run" class="outline" disabled>Run Once</button><button type="button" id="core-promotion-config" class="outline gear" data-dialog="core-promotion-dialog"><span class="gear-icon" aria-hidden="true"></span>設定</button></div>
+      <div class="actions"><button id="core-promotion-run" class="outline" disabled>Run Once</button><button type="button" id="core-promotion-config" class="outline gear" data-dialog="core-promotion-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="core-promotion-message" role="status"></p>
-      <details class="bootstrap" id="core-promotion-bootstrap-section"><summary>初回Checkpoint設定 <span id="core-promotion-checkpoint-status" class="field-state" data-state="loading">確認中</span></summary>
-        <p class="muted">公開用Projectionと一致する、レビュー済みObsidianCoreコミットの完全なSHAを指定します。Vault内容が一致することを確認してから実行してください。処理はCheckpointを作成し、Vaultには書き込みません。</p>
-        <label>Policy SHA-256<input id="core-promotion-policy" readonly></label>
-        <label>基準となるCore commit SHA（40文字）<input id="core-promotion-baseline" type="text" pattern="[0-9a-f]{40}" maxlength="40" autocomplete="off"></label>
-        <div class="actions"><button id="core-promotion-bootstrap" type="button" disabled>Checkpointを初期化</button></div>
-      </details>
       <dialog class="eva-dialog" id="core-promotion-dialog" aria-labelledby="core-promotion-dialog-title">
         <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="core-promotion-dialog-title">Core Promotion</h2></div>
         <div class="controls">
@@ -65,6 +59,13 @@
             <small class="muted" id="core-promotion-phase-mode">—</small>
           </div>
         </div>
+        <section class="bootstrap" id="core-promotion-bootstrap-section">
+          <h3>初回Checkpoint設定 <span id="core-promotion-checkpoint-status" class="field-state" data-state="loading">確認中</span></h3>
+          <p class="muted">公開用Projectionと一致する、レビュー済みObsidianCoreコミットの完全なSHAを指定します。Vault内容が一致することを確認してから実行してください。処理はCheckpointを作成し、Vaultには書き込みません。</p>
+          <label>Policy SHA-256<input id="core-promotion-policy" readonly></label>
+          <label>基準となるCore commit SHA（40文字）<input id="core-promotion-baseline" type="text" pattern="[0-9a-f]{40}" maxlength="40" autocomplete="off"></label>
+          <div class="actions"><button id="core-promotion-bootstrap" type="button" disabled>Checkpointを初期化</button></div>
+        </section>
         <p class="feedback" id="core-promotion-dialog-message" role="status"></p>
         <div class="actions"><button id="core-promotion-save" disabled>SAVE</button><button type="button" class="outline" data-close>閉じる</button></div>
       </dialog>
@@ -72,7 +73,7 @@
     <article class="service" data-service="daily" aria-labelledby="daily-title">
       <div class="service-header"><h2 id="daily-title">GitHub Daily</h2><span class="status" id="daily-status">確認中</span></div>
       <dl><dt>Status</dt><dd id="daily-configured">—</dd><dt>Last run</dt><dd id="daily-last">—</dd><dt>Next run</dt><dd id="daily-next">—</dd></dl>
-      <div class="actions"><button id="daily-run" class="outline" disabled>Run Once</button><button type="button" id="daily-config" class="outline gear" data-dialog="daily-dialog"><span class="gear-icon" aria-hidden="true"></span>設定</button></div>
+      <div class="actions"><button id="daily-run" class="outline" disabled>Run Once</button><button type="button" id="daily-config" class="outline gear" data-dialog="daily-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="daily-message" role="status"></p>
       <dialog class="eva-dialog" id="daily-dialog" aria-labelledby="daily-dialog-title">
         <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="daily-dialog-title">GitHub Daily</h2></div>

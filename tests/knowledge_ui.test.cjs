@@ -260,3 +260,27 @@ test("the model list is fetched from the endpoint and offered for the Model fiel
   assert.deepEqual(options, ["m-a", "m-b"]);
   assert.match(find(panel, "knowledge-message").textContent, /2 件のモデル/);
 });
+
+test("recent runs live in a log dialog opened by the log button, not in the panel", async () => {
+  const {panel} = await mount({status: enabled({
+    recent_runs: [{run_id: "r", trigger: "scheduled", status: "proposed", outcome: "created",
+      file: "2026-note.md", error_code: null, created: 1800000000, completed: 1800000100}]
+  })});
+  assert.equal(find(panel, "knowledge-log").textContent, "ログ");
+  const dialog = find(panel, "knowledge-log-dialog");
+  assert.equal(dialog.tag, "dialog");
+  assert.ok(find(dialog, "knowledge-runs"), "the runs list is inside the dialog");
+  assert.doesNotMatch(allText(find(panel, "knowledge-status")), /直近の実行/);
+  const direct = panel.children.filter((c) => c.tag === "h3" && /直近の実行/.test(c.textContent));
+  assert.equal(direct.length, 0);
+  find(panel, "knowledge-log").listeners.click();
+  assert.equal(dialog.open, true);
+  assert.match(allText(find(dialog, "knowledge-runs")), /提案を作成 \/ 定期/);
+});
+
+test("the gear button carries an inline SVG icon", async () => {
+  const {panel} = await mount({status: enabled()});
+  const icon = find(panel, "knowledge-config").children[0];
+  assert.equal(icon.className, "gear-icon");
+  assert.match(icon.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/);
+});
