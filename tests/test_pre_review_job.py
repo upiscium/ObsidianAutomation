@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -1187,35 +1191,40 @@ def test_retry_restores_failed_stage_not_generator(tmp_path: Path) -> None:
     assert stage_output(root, generation, "generation") == _stage_output("generation")
 
 
-def test_claim_retries_same_stage_and_exhausts_after_limit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("limit", [1, 3, 5])
+def test_claim_retries_same_stage_and_exhausts_after_limit(tmp_path: Path, limit: int) -> None:
     root, context_sha = _state(tmp_path)
-    submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
 
-    for attempt_index in range(1, 4):
+    for attempt_index in range(1, limit + 1):
         work = claim_next_attempt(
             root,
             "generation",
-            max_attempts=3,
+            max_attempts=limit,
             recover_running=True,
         )
         assert work is not None
         assert work.attempt_index == attempt_index
-        complete_attempt(
+        result = complete_attempt(
             root,
             work.attempt_id,
             outcome="retryable_failure",
-            reason_code="provider_timeout",
+            reason_code="generator_provider_or_output_error",
+            diagnostic_exception_class="OpenAICompatibleProviderError",
+            diagnostic_code="provider_response_contract",
         )
+        state = "retry_exhausted" if attempt_index == limit else "retryable_failure"
+        assert result["state"] == state
+        assert job_status(root, job["job_id"])["current_generation"]["state"] == state
 
-    assert claim_next_attempt(
-        root,
-        "generation",
-        max_attempts=3,
-        recover_running=True,
-    ) is None
-
-    status = job_status(root, _job_id_from_db(root))
-    assert status["current_generation"]["state"] == "retry_exhausted"
+    # A restarted worker with a larger limit cannot reopen the terminal state.
+    history = attempt_history(root, job["job_id"])
+    assert len(history["attempts"]) == limit
+    assert all(item["status"] == "retryable_failure" for item in history["attempts"])
+    assert claim_next_attempt(root, "generation", max_attempts=10, recover_running=True) is None
+    with pytest.raises(PreReviewJobError, match="already completed"):
+        complete_attempt(root, work.attempt_id, outcome="retryable_failure", reason_code="replay")
+    assert attempt_history(root, job["job_id"]) == history
 
 
 def _job_id_from_db(root: Path) -> str:
@@ -1224,6 +1233,181 @@ def _job_id_from_db(root: Path) -> str:
         return str(conn.execute("SELECT job_id FROM jobs LIMIT 1").fetchone()[0])
     finally:
         conn.close()
+
+
+def _crash_before_generation_update(root: Path, attempt_id: str) -> None:
+    # Child process only. Let SQLite actually recover the rollback journal,
+    # not a mocked Python exception that would run complete_attempt's rollback.
+    from obsidian_automation import pre_review_job as job
+
+    connect = job._connect_rw
+
+    def traced(path):
+        conn = connect(path)
+
+        def before_statement(sql):
+            if sql.startswith("UPDATE generations SET state"):
+                os._exit(73)
+
+        conn.set_trace_callback(before_statement)
+        return conn
+
+    job._connect_rw = traced
+    job.complete_attempt(root, attempt_id, outcome="retryable_failure",
+                         reason_code="generator_provider_or_output_error",
+                         diagnostic_exception_class="OpenAICompatibleProviderError",
+                         diagnostic_code="provider_response_contract")
+
+
+def test_crash_before_final_settlement_never_leaves_half_a_completion(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    work = claim_next_attempt(root, "generation", max_attempts=1)
+    assert work is not None
+    process = multiprocessing.get_context("spawn").Process(
+        target=_crash_before_generation_update, args=(root, work.attempt_id),
+    )
+    process.start()
+    process.join(timeout=30)
+    try:
+        assert process.exitcode == 73
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=10)
+        process.close()
+
+    # A writable SQLite opener (a restarting worker) recovers any hot journal.
+    # Retry the SAME completion: if the attempt or its diagnostic had persisted
+    # alone, this would be a duplicate rather than a successful single commit.
+    result = complete_attempt(root, work.attempt_id, outcome="retryable_failure",
+                              reason_code="generator_provider_or_output_error",
+                              diagnostic_exception_class="OpenAICompatibleProviderError",
+                              diagnostic_code="provider_response_contract")
+    assert result["state"] == "retry_exhausted"
+    history = attempt_history(root, job["job_id"])["attempts"]
+    assert [(a["attempt_id"], a["status"], a["diagnostic"]) for a in history] == [
+        (work.attempt_id, "retryable_failure", result["diagnostic"])
+    ]
+
+
+def test_failed_claim_budget_insert_cannot_leave_an_unbudgeted_running_attempt(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    db = root / "02-Orchestration/pre-review-jobs.sqlite3"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TRIGGER unavailable_limit BEFORE INSERT ON attempt_retry_limits "
+            "BEGIN SELECT RAISE(ABORT, 'fixture pin unavailable'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="fixture pin unavailable"):
+        claim_next_attempt(root, "generation", max_attempts=1)
+    assert attempt_history(root, job["job_id"])["attempts"] == []
+    assert job_status(root, job["job_id"])["current_generation"]["state"] == "queued"
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TRIGGER unavailable_limit")
+    work = claim_next_attempt(root, "generation", max_attempts=1)
+    assert work.attempt_index == 1
+
+
+def test_restart_settles_interruption_against_original_claim_limit(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    first = claim_next_attempt(root, "generation", max_attempts=4)
+    complete_attempt(root, first.attempt_id, outcome="retryable_failure",
+                     reason_code="generator_provider_or_output_error")
+    final = claim_next_attempt(root, "generation", max_attempts=2)
+    assert final.attempt_index == 2
+    db = root / "02-Orchestration/pre-review-jobs.sqlite3"
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(
+            "SELECT a.attempt_index, l.max_attempts FROM attempts a "
+            "JOIN attempt_retry_limits l USING(attempt_id) ORDER BY a.attempt_index"
+        ).fetchall() == [(1, 4), (2, 2)]
+
+    # The new worker does not get to retrospectively raise the in-flight cap.
+    assert claim_next_attempt(root, "generation", recover_running=True, max_attempts=10) is None
+    assert job_status(root, job["job_id"])["current_generation"]["state"] == "retry_exhausted"
+    history = attempt_history(root, job["job_id"])
+    assert history["attempts"][-1]["status"] == "interrupted"
+    assert history["attempts"][-1]["reason_code"] == "worker_restart"
+    with pytest.raises(PreReviewJobError, match="already completed"):
+        complete_attempt(root, final.attempt_id, outcome="succeeded", output=_stage_output("generation"))
+    assert attempt_history(root, job["job_id"]) == history
+    assert stage_output(root, final.generation_id, "generation") is None
+
+
+def test_concurrent_final_completions_and_claim_cannot_append_an_attempt(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    work = claim_next_attempt(root, "generation", max_attempts=1)
+    gate = Barrier(3, timeout=10)
+
+    def finish():
+        gate.wait()
+        try:
+            return complete_attempt(root, work.attempt_id, outcome="retryable_failure",
+                                    reason_code="generator_provider_or_output_error")["state"]
+        except PreReviewJobError as exc:
+            assert "already completed" in str(exc)
+            return "duplicate"
+
+    def claim():
+        gate.wait()
+        return claim_next_attempt(root, "generation", max_attempts=10)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        completions = [pool.submit(finish) for _ in range(2)]
+        assert pool.submit(claim).result(timeout=20) is None
+        assert sorted(f.result(timeout=20) for f in completions) == ["duplicate", "retry_exhausted"]
+    assert len(attempt_history(root, job["job_id"])["attempts"]) == 1
+    assert job_status(root, job["job_id"])["current_generation"]["state"] == "retry_exhausted"
+
+
+def test_legacy_claim_without_limit_is_not_reinterpreted_or_bulk_reconciled(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    for index in range(1, 4):
+        work = claim_next_attempt(root, "generation", max_attempts=5)
+        if index == 3:
+            # Original v1 DB with an already-running third attempt.
+            db = root / "02-Orchestration/pre-review-jobs.sqlite3"
+            with sqlite3.connect(db) as conn:
+                conn.execute("DROP TABLE attempt_retry_limits")
+            assert job_status(root, job["job_id"])["current_generation"]["state"] == "generating"
+            assert len(attempt_history(root, job["job_id"])["attempts"]) == 3
+            with sqlite3.connect(db) as conn:
+                assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='attempt_retry_limits'").fetchone() is None
+        result = complete_attempt(root, work.attempt_id, outcome="retryable_failure",
+                                  reason_code="generator_provider_or_output_error")
+        assert result["state"] == "retryable_failure"
+    before = attempt_history(root, job["job_id"])
+    assert claim_next_attempt(root, "generation", max_attempts=3) is None
+    assert job_status(root, job["job_id"])["current_generation"]["state"] == "retry_exhausted"
+    assert attempt_history(root, job["job_id"]) == before
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM attempt_retry_limits").fetchone() == (0,)
+
+
+def test_final_success_or_rejection_is_not_exhaustion_and_manual_retry_is_explicit(tmp_path: Path) -> None:
+    root, context_sha = _state(tmp_path)
+    job = submit_job(root, context_sha256=context_sha, recipe=_parsed_recipe())
+    work = claim_next_attempt(root, "generation", max_attempts=1)
+    assert complete_attempt(root, work.attempt_id, outcome="retryable_failure",
+                            reason_code="generator_provider_or_output_error")["state"] == "retry_exhausted"
+    assert claim_next_attempt(root, "generation", max_attempts=10) is None
+    assert retry_generation(root, work.generation_id)["previous_state"] == "retry_exhausted"
+    retry = claim_next_attempt(root, "generation", max_attempts=1)
+    assert (retry.generation_id, retry.attempt_index) == (work.generation_id, 2)
+    assert complete_attempt(root, retry.attempt_id, outcome="succeeded",
+                            output=_stage_output("generation"))["state"] == "validating"
+    validation = claim_next_attempt(root, "validation", max_attempts=1)
+    assert validation.attempt_index == 1
+    assert complete_attempt(root, validation.attempt_id, outcome="deterministic_reject",
+                            reason_code="validation_rejected")["state"] == "deterministic_reject"
+    regenerated = regenerate_job(root, job["job_id"])
+    fresh = claim_next_attempt(root, "generation", max_attempts=1)
+    assert (fresh.generation_id, fresh.attempt_index) == (regenerated["generation_id"], 1)
 
 
 def test_claim_recovers_orphaned_running_attempt_without_guessing_output(

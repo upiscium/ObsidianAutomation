@@ -423,6 +423,9 @@ def _run_provider_failure(
         if result.get("status") != "retryable_failure":
             raise PreReviewCanaryError("provider failure was not classified retryable")
         attempts += 1
+    state_name = job_status(state, str(submitted["job_id"]))["current_generation"]["state"]
+    if state_name != "retry_exhausted":
+        raise PreReviewCanaryError("final failed attempt did not settle retry_exhausted")
     idle = run_generator_worker(
         state,
         base_url=generator_base_url,
@@ -433,9 +436,6 @@ def _run_provider_failure(
     )
     if idle.get("status") != "idle":
         raise PreReviewCanaryError("provider retry limit did not stop automatic claims")
-    state_name = job_status(state, str(submitted["job_id"]))["current_generation"]["state"]
-    if state_name != "retry_exhausted":
-        raise PreReviewCanaryError("provider retry limit did not enter retry_exhausted")
     return {"attempts": attempts, "final_state": state_name}
 
 
