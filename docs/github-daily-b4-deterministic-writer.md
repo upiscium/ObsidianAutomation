@@ -19,13 +19,20 @@ to \`obsidian-control\`, and does not change the existing production LXC.
    \`--state <private-state> --daily-publish\`**, the B4 Job invokes
    \`publish_verified_daily\` to re-read the exact Standard CAS. The preview
    digest SHA, capture SHA and JST date must agree before any WebDAV request.
-5. The Writer targets only
+5. In the fresh app, the [#596 prerequisite](startup-periodic-notes.md)
+   ensures the Daily for the verified preview date within the active pinned
+   Vault. A regular existing note is preserved; a possible create must be
+   read back and match. A conflict or unconfirmed result stops the section
+   update. There is no production issuer of create qualification.
+   The section writer targets only
    \`00-DailyNote/YYYY/MM/YYYY-MM-DD.md\` relative to the selected Nextcloud
-   Vault folder. The Daily Note must already exist and have
+   Vault folder (or its verified Daily role mapping). At this point the Daily must exist and have
    \`type: daily-review\` and exactly one visible \`# Project Progress\` H1.
    Other headings, frontmatter and existing note content are preserved.
 6. The existing WebDAV transport performs a GET, requires a **strong ETag**,
-   and PUTs only with \`If-Match\`. A 412 is an explicit conflict, not
+   and PUTs only with \`If-Match\`. The handoff binds the initial GET to the
+   observed ETag and adds a parent ETag condition to the PUT. A 412 on the
+   **section update** is an explicit conflict, not
    silently retried. An ambiguous PUT result is recovered only by fresh GET
    of *exact desired bytes*. A no-op update performs no PUT.
 7. The B4 Job persists and displays a typed result. No per-day user approval,

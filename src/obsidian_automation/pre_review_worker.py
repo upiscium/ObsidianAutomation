@@ -48,6 +48,7 @@ from .ollama_generator import (
     generate_knowledge_note_with_ollama,
 )
 from .pre_review_job import (
+    DEFAULT_MAX_ATTEMPTS,
     PreReviewJobError,
     RecipeComponent,
     StageWorkItem,
@@ -71,7 +72,6 @@ from .semantic_objective_generation import (
 )
 
 
-DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MAX_AWAITING_REVIEW = 8
 
 

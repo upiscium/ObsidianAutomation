@@ -1,0 +1,147 @@
+{
+  "batches": [
+    {
+      "name": "empty-registry",
+      "today": "2024-02-29",
+      "target_month": null,
+      "automatic": true,
+      "quote": null,
+      "monthly_content": "",
+      "definitions": {},
+      "expect": { "fxCalls": 0, "keys": [], "reason": "empty_registry" }
+    },
+    {
+      "name": "monthly-boundaries-and-manual-period",
+      "today": "2024-02-29",
+      "target_month": "2024-01",
+      "automatic": false,
+      "quote": null,
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: \"2024-01\"\n---\n# 今月の支出\n- manual\n\n# Other\n  手編集  \n",
+      "definitions": {
+        "96-Global/00-subscription/z-last.md": {
+          "type": "subscription", "subscription_id": "sub_year", "name": "Annual",
+          "amount": "12.01", "currency": "JPY", "cycle": "yearly",
+          "payment_month": 1, "start": "2023-11", "enabled": true
+        },
+        "96-Global/00-subscription/a-first.md": {
+          "type": "subscription", "subscription_id": "sub_month", "name": "Monthly",
+          "amount": "1,001.01", "start": "2024-01", "enabled": true
+        }
+      },
+      "expect": { "fxCalls": 0, "keys": ["sub_month@2024-01", "sub_year@2024-01"] }
+    },
+    {
+      "name": "automatic-current-and-existing-key",
+      "today": "2024-02-29",
+      "target_month": null,
+      "automatic": true,
+      "quote": null,
+      "monthly_content": "---\r\ntype: monthly-review\r\ntarget_month: 2024-02\r\n---\r\n# 今月の支出\r\n- [expense:: 341] [subscription_key::  sub_month@2024-02 ] [exchange_rate_jpy_per_usd:: 170]\r\n\r\n# 今月の収入\r\n",
+      "definitions": {
+        "96-Global/00-subscription/month.md": {
+          "type": "subscription", "subscription_id": "sub_month", "name": "Edited USD",
+          "amount": "2.01", "currency": "USD", "exchange_rate_mode": "auto",
+          "start": "2024-01", "enabled": true
+        }
+      },
+      "expect": { "fxCalls": 0, "keys": [], "reason": "nothing_due" }
+    },
+    {
+      "name": "automatic-usd-ceiling",
+      "today": "2024-02-29",
+      "target_month": null,
+      "automatic": true,
+      "quote": { "base": "USD", "quote": "JPY", "date": "2024-02-29", "rate": 150.2 },
+      "monthly_content": "---\r\ntype: monthly-review\r\ntarget_month: \"2024-02\"\r\n---\r\n# 今月の支出\r\n\r\n# 今月の収入\r\n",
+      "definitions": {
+        "96-Global/00-subscription/usd.md": {
+          "type": "subscription", "subscription_id": "sub_usd", "name": "US]\nline",
+          "amount": "1.01", "billing_day": 31, "currency": "USD", "category": "サブスク",
+          "cycle": "monthly", "start": "2024-01", "enabled": true,
+          "exchange_rate_mode": "auto"
+        }
+      },
+      "expect": { "fxCalls": 1, "keys": ["sub_usd@2024-02"] }
+    },
+    {
+      "name": "invalid-quote-refusal",
+      "today": "2024-02-29",
+      "target_month": null,
+      "automatic": true,
+      "quote": { "base": "USD", "quote": "JPY", "date": "2024-02-29", "rate": -1 },
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: 2024-02\n---\n# 今月の支出\n",
+      "definitions": {
+        "96-Global/00-subscription/a-jpy.md": {
+          "type": "subscription", "id": "local", "amount": 45, "enabled": true, "start": "2024-01"
+        },
+        "96-Global/00-subscription/bad-quote.md": {
+          "type": "subscription", "subscription_id": "sub_bad", "name": "Bad quote",
+          "amount": "3.00", "currency": "USD", "cycle": "monthly",
+          "start": "2024-02", "enabled": true, "exchange_rate_mode": "auto"
+        }
+      },
+      "expect": { "fxCalls": 1, "error": "invalid_fx_rate" }
+    },
+    {
+      "name": "duplicate-ids-refusal",
+      "today": "2024-02-29",
+      "target_month": null,
+      "automatic": true,
+      "quote": null,
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: 2024-02\n---\n# 今月の支出\n",
+      "definitions": {
+        "96-Global/00-subscription/a.md": { "type": "subscription", "subscription_id": "dup", "name": "A", "enabled": true, "amount": "1", "start": "2024-02" },
+        "96-Global/00-subscription/b.md": { "type": "subscription", "subscription_id": "dup", "enabled": false }
+      },
+      "expect": { "fxCalls": 0, "error": "duplicate_subscription_id" }
+    },
+    {
+      "name": "due-after-today",
+      "today": "2024-02-28",
+      "target_month": null,
+      "automatic": true,
+      "quote": null,
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: 2024-02\n---\n# 今月の支出\n",
+      "definitions": {
+        "96-Global/00-subscription/future.md": {
+          "type": "subscription", "subscription_id": "sub_future", "name": "Future",
+          "amount": "1", "currency": "USD", "exchange_rate_mode": "auto",
+          "billing_day": 31, "cycle": "monthly", "start": "2024-02", "enabled": true
+        }
+      },
+      "expect": { "fxCalls": 0, "keys": [], "reason": "nothing_due" }
+    },
+    {
+      "name": "interval-year-boundary-manual-rate",
+      "today": "2025-02-28", "target_month": null, "automatic": true, "quote": null,
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: '2025-02'\n---\n# 今月の支出",
+      "definitions": {
+        "96-Global/00-subscription/更新.md": {
+          "type": "subscription", "id": "更新", "enabled": "TRUE", "amount": 1.1,
+          "start": "2024-11", "cycle": "interval", "interval_months": 3, "billing_day": 30,
+          "currency": "USD", "exchange_rate_mode": "manual", "exchange_rate_jpy_per_usd": 150
+        }
+      },
+      "expect": { "fxCalls": 0, "keys": ["更新@2025-02"] }
+    },
+    {
+      "name": "explicit-manual-future-month-with-auto-fx",
+      "today": "2024-02-01", "target_month": "2025-02", "automatic": false,
+      "quote": { "base": "USD", "quote": "JPY", "date": "2024-01-25", "rate": 150.2 },
+      "monthly_content": "---\ntype: monthly-review\ntarget_month: 2025-02\n---\n# 今月の支出\n\n# 後続\n",
+      "definitions": {
+        "96-Global/00-subscription/例.md": {
+          "type": "subscription", "id": "annual", "amount": 10.01, "currency": "USD", "enabled": true,
+          "billing_day": 31, "start": "2024-11", "cycle": "yearly", "payment_month": 2, "exchange_rate_mode": "auto"
+        }
+      },
+      "expect": { "fxCalls": 1, "keys": ["annual@2025-02"] }
+    },
+    {
+      "name": "auto-no-backfill",
+      "today": "2025-02-01", "target_month": "2025-01", "automatic": true, "quote": null,
+      "monthly_content": "", "definitions": {},
+      "expect": { "fxCalls": 0, "error": "automatic_month_mismatch" }
+    }
+  ]
+}

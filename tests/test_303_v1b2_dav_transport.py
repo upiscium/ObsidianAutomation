@@ -1,6 +1,8 @@
 """#303 V1/B2 HTTPS transport against a fake connection (no sockets)."""
 from __future__ import annotations
 
+import http.client
+import io
 import socket
 
 import pytest
@@ -14,6 +16,7 @@ ORIGIN = "https://nextcloud.invalid"
 class FakeResponse:
     def __init__(self, status=207, body=b"<x/>", headers=None, chunks=None):
         self.status = status
+        self.chunked = False
         self._chunks = list(chunks if chunks is not None else [body])
         self._headers = {"Content-Type": "application/xml; charset=utf-8"}
         self._headers.update(headers or {})
@@ -25,6 +28,9 @@ class FakeResponse:
     def read1(self, size):
         self.reads += 1
         return self._chunks.pop(0) if self._chunks else b""
+
+    def close(self):
+        pass
 
 
 class FakeSocket:
@@ -131,6 +137,12 @@ def test_declared_oversize_stops_before_reading():
     assert FakeConnection.response.reads == 0
 
 
+def test_eof_before_declared_response_length_is_not_a_complete_read():
+    FakeConnection.response = FakeResponse(body=b"prefix", headers={"Content-Length": "9"})
+    with pytest.raises(DavTransportError, match="incomplete"):
+        call()
+
+
 def test_redirect_is_reported_not_followed():
     FakeConnection.response = FakeResponse(status=302, headers={"Location": "https://x"})
     assert call().redirected is True
@@ -175,3 +187,61 @@ def test_ocs_current_user_is_one_fixed_get():
     assert "Depth" not in headers and "Content-Type" not in headers
     with pytest.raises(DavTransportError):
         transport().ocs_current_user("https://other.invalid", timeout=2.0, max_bytes=100)
+
+
+def test_complete_read_requires_single_length_and_matching_get_etag():
+    t = transport()
+    headers = {"If-Match": '"v1"'}
+    for response_headers in (
+        {"Content-Length": "1, 1", "ETag": '"v1"'},
+        {"Content-Length": "1", "ETag": '"wrong"'},
+        {"Content-Length": "1"},
+        {"Transfer-Encoding": "chunked", "ETag": '"v1"'},
+    ):
+        FakeConnection.response = FakeResponse(status=200, body=b"x",
+                                               headers=response_headers)
+        with pytest.raises(DavTransportError, match="incomplete"):
+            t._exchange("GET", "/x", None, headers, 2, 100, complete_read=True)
+
+
+def test_complete_read_rejects_length_mismatch_and_default_still_allows_no_length():
+    assert call().body == b"<x/>"
+    FakeConnection.response = FakeResponse(status=207, body=b"x",
+                                           headers={"Content-Length": "2"})
+    with pytest.raises(DavTransportError, match="incomplete"):
+        transport()._exchange("PROPFIND", "/", b"", {}, 2, 100, complete_read=True)
+
+
+def test_complete_read_deadline_applies_inside_header_parser(monkeypatch):
+    """Real HTTPResponse header parsing, simulated time/stream; no sleeps or network."""
+    from obsidian_automation import vault_root_dav_transport as edge
+    now = [0.0]
+    monkeypatch.setattr(edge.time, "monotonic", lambda: now[0])
+    timeouts = []
+
+    class Input(io.BytesIO):
+        def readinto(self, buffer):
+            now[0] += 0.25
+            return super().readinto(memoryview(buffer)[:4])
+
+    class ScriptedSocket:
+        def makefile(self, mode, buffering):
+            return Input(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\n\r\n")
+
+        def settimeout(self, remaining):
+            timeouts.append(remaining)
+
+        def close(self):
+            pass
+
+    class Connection(http.client.HTTPConnection):
+        def __init__(self, host, port, *, timeout, context):
+            super().__init__(host, port, timeout=timeout)
+
+        def send(self, data):
+            self.sock = ScriptedSocket()
+
+    client = HttpsDavTransport(ORIGIN, "local", "test", connection_factory=Connection)
+    with pytest.raises(DavTransportError, match="timeout"):
+        client._exchange("PROPFIND", "/", b"", {}, 1.0, 100, complete_read=True)
+    assert now == [1.0] and timeouts[-3:] == [0.75, 0.5, 0.25]

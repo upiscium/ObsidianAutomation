@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from obsidian_automation.admin_ai_status import load_ai_health
 from obsidian_automation.context_bundle import ContextBundle, store_context_bundle
 from obsidian_automation.evaluator_contract import (
     EVALUATOR_PROMPT_TEMPLATE_VERSION,
@@ -22,6 +23,7 @@ from obsidian_automation.openai_evaluator import (
 from obsidian_automation.openai_generator import ADAPTER_VERSION as GENERATOR_ADAPTER_VERSION
 from obsidian_automation.planner_cadence import record_submission
 from obsidian_automation.pre_review_job import (
+    claim_next_attempt,
     complete_attempt,
     parse_recipe,
     start_attempt,
@@ -217,6 +219,27 @@ def test_retryable_is_warning_and_blocked_is_critical(tmp_path: Path) -> None:
     assert "blocked_generations" in status.reasons
 
 
+def test_management_projection_sees_committed_exhaustion_without_another_claim(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _submit(root, "retry limit", "2026-09-19T00:00:00Z")
+    projection = tmp_path / "pre-review-status.json"
+    for ordinal in (1, 2):
+        work = claim_next_attempt(root, "generation", max_attempts=2)
+        complete_attempt(root, work.attempt_id, outcome="retryable_failure",
+                         reason_code="generator_provider_or_output_error")
+        status = build_status(root)
+        store_status(projection, status)
+        observed = load_ai_health(path=projection)
+        if ordinal == 1:
+            assert (status.pipeline_health, observed["pending_retry_failures"]) == ("WARNING", 1)
+        else:
+            assert (status.pipeline_health, status.reasons) == ("CRITICAL", ("retry_exhausted_generations",))
+            assert (observed["operational_failures"], observed["pending_retry_failures"]) == (1, 0)
+            assert observed["incidents"] == [
+                {"code": "retry_exhausted_generations", "severity": "critical", "affected": 1}
+            ]
+
+
 def test_backpressure_projection_matches_review_threshold(tmp_path: Path) -> None:
     root = _root(tmp_path)
     for index in range(2):
@@ -346,4 +369,3 @@ def test_parse_legacy_status_v0_synthesizes_safe_cadence(tmp_path: Path) -> None
     assert legacy.planner_cadence.reason == "legacy_status_no_cadence"
     assert legacy.planner_cadence.eligible is True
     assert legacy.planner_cadence.next_eligible_at == legacy.generated_at
-

@@ -292,3 +292,7 @@ systemctl enable --now obsidian-github-sync.timer
 ## Security boundary
 
 This is process/Unix-identity isolation inside one LXC, not host-level isolation. LXC root can reach all three credentials. The accepted boundary is that the watcher process has no canonical writer credential, the writer process has no GitHub or mirror credential, and the compactor has no credential or canonical Vault authority at all.
+
+Issue #316 optionally [observes failure, retry and verified readback per immutable
+request](github-pipeline-status.md#same-request-incidents-project-status-writer-vault-side).
+The observer neither schedules a retry nor changes terminal request handling.

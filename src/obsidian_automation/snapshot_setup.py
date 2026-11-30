@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from urllib.parse import quote, urlsplit
 from dataclasses import dataclass
 
 from .snapshot_adapter import Connections, _command, git_environment
+from .publication_gitea_origin import api_for_clone, matches_origin
 
 NEXTCLOUD_FIELDS = {"webdav_url", "vault_folder", "nextcloud_user", "nextcloud_password"}
 GITEA_FIELDS = {"git_url", "git_user", "git_token", "branch"}
@@ -209,6 +211,15 @@ class SetupStore:
         with self._lock:
             return hashlib.sha256(self.path.read_bytes()).hexdigest() if self.load() is not None else None
 
+    def publisher_connections(self) -> tuple[Connections | None, str | None]:
+        """Capture the adapter config and its generation from the same setup revision."""
+        with self._lock:
+            current = self.connections()
+            try:
+                return current, self.generation() if current is not None else None
+            except OSError:
+                return current, None
+
     def nextcloud_revision(self) -> str | None:
         """#303 opaque Nextcloud-only revision; never leaves the server.
 
@@ -392,3 +403,32 @@ def private_repo(value: dict) -> bool:
                 and repo.get("full_name") == f"{owner}/{name}")
     except (OSError, ValueError, KeyError, TypeError, UnicodeError):
         return False
+
+
+def observe_publisher_origin(store: SetupStore, *, generation: str,
+                             repository_id: int, source_sha: str | None) -> str | None:
+    """Observe the configured repository's exact main-branch origin, read-only."""
+    if (type(repository_id) is not int or not 1 <= repository_id <= 2**63 - 1
+            or type(generation) is not str or re.fullmatch(r"[a-f0-9]{64}", generation) is None
+            or (source_sha is not None and (
+                type(source_sha) is not str
+                or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
+                or set(source_sha) == {"0"}))):
+        return None
+    try:
+        if store.generation() != generation:
+            return None
+        value = store.load()
+        if value is None:
+            return None
+        if value.get("branch") != "main" or api_for_clone(value["git_url"]) is None:
+            return None
+        clone_url = value["git_url"]
+        if not matches_origin(clone_url, repository_id, source_sha,
+                              authorization="token " + value["git_token"]):
+            return None
+        if store.generation() != generation:
+            return None
+        return hashlib.sha256(clone_url.encode("utf-8")).hexdigest()
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
+        return None

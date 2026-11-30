@@ -159,6 +159,7 @@ class _Row:
     is_alias: bool
     share: str = "local"      # local | share_root | in_share | other
     writable: bool = False    # oc:permissions has C (create) and K (mkdir)
+    updatable: bool = False   # W on a regular file; folder C/K is not permission to modify it
 
 
 def _share_class(mount_type: str, mount_root: str) -> str:
@@ -260,7 +261,8 @@ def _parse_row(row: ET.Element, instance_id: str) -> _Row:
     if share in ("share_root", "in_share") and _LOCAL_OWNER.fullmatch(owner) is None:
         share = "other"   # federated or unknown owner
     return _Row(hrefs[0].text, collection, kind, etag, fileid, resource_id,
-                share == "other", share, "C" in permissions and "K" in permissions)
+                share == "other", share, "C" in permissions and "K" in permissions,
+                kind == "file" and "W" in permissions)
 
 
 def _step_allowed(inside_share: bool, row: _Row) -> bool:
@@ -286,6 +288,10 @@ class _Walk:
         self.deadline = clock() + TOTAL_BUDGET_S
 
     def propfind(self, parent: str, depth: str) -> tuple[list[_Row], int]:
+        rows, size = self.raw_propfind(parent, depth, PROPFIND_BODY)
+        return [_parse_row(r, self.account.instance_id) for r in rows], size
+
+    def raw_propfind(self, parent: str, depth: str, body: bytes) -> tuple[list[ET.Element], int]:
         remaining = self.deadline - self.clock()
         if remaining <= 0:
             raise _Blocked("provider_timeout")
@@ -293,7 +299,7 @@ class _Walk:
             response = self.transport.propfind(
                 self.account.origin,
                 _encoded_href(self.account.account_prefix, parent), depth,
-                PROPFIND_BODY, timeout=min(PER_CALL_TIMEOUT_S, remaining),
+                body, timeout=min(PER_CALL_TIMEOUT_S, remaining),
                 max_bytes=MAX_PAGE_BYTES,
             )
         except DavTransportError as err:
@@ -314,8 +320,7 @@ class _Walk:
             raise _Blocked("invalid_dav_response")
         if type(response.body) is not bytes or len(response.body) > MAX_PAGE_BYTES:
             raise _Blocked("limit_exceeded")
-        rows = [_parse_row(r, self.account.instance_id) for r in _parse_xml(response.body)]
-        return rows, len(response.body)
+        return _parse_xml(response.body), len(response.body)
 
 
 @dataclass(frozen=True)
@@ -438,6 +443,20 @@ def verify_root_chain(
     entered after that many leading components is refused (``unsafe_target``),
     so a folder below the Vault root stays in the root's own storage. The
     default 0 keeps the V1 rules unchanged."""
+    preview, ancestry = verify_root_ancestry(
+        selection, account, transport, source_revision=source_revision, proof=proof, clock=clock,
+        expected_resource_id=expected_resource_id, restricted_coherence=restricted_coherence,
+        no_share_root_below=no_share_root_below)
+    return preview, tuple(rid for rid, _ in ancestry) if ancestry is not None else None
+
+
+def verify_root_ancestry(
+    selection: RootSelection, account: TrustedDavAccount, transport: DavTransport, *,
+    source_revision: Callable[[], object], proof: ProviderProof = CURRENT_PROVIDER_PROOF,
+    clock: Callable[[], float] = time.monotonic, expected_resource_id: str | None = None,
+    restricted_coherence: bool = False, no_share_root_below: int = 0,
+) -> tuple[RootPreview, tuple[tuple[str, str], ...] | None]:
+    """Same walk; keep both the ID and share classification for internal Job handoffs."""
     if type(no_share_root_below) is not int or no_share_root_below < 0:
         return _deny("invalid_request"), None
     result, chain = _verify(selection, account, transport, source_revision, proof,
@@ -480,7 +499,7 @@ def _verify(selection, account, transport, source_revision, proof, clock,
     parent = ""
     parent_id = selection.container_resource_id
     root_etag: str | None = None
-    page_chain: list[str] = []
+    page_chain: list[tuple[str, str]] = []
     inside_share = False
     target_row: _Row | None = None
     expected_self = "local"   # the account root describes itself as local
@@ -543,7 +562,7 @@ def _verify(selection, account, transport, source_revision, proof, clock,
             inside_share = inside_share or target_row.share == "share_root"
             expected_self = target_row.share
             parent_id = chosen.resource_id
-            page_chain.append(parent_id)
+            page_chain.append((parent_id, target_row.share))
             parent = component if not parent else parent + "/" + component
         if expected_resource_id is not None and parent_id != expected_resource_id:
             raise _Blocked("identity_unverified")

@@ -25,6 +25,10 @@ Host, Origin and single-use CSRF checks.
 - POST /api/v1/daily/settings accepts enabled and interval_seconds.
 - POST /api/v1/daily/runs accepts a unique 32-digit hex request_id.
 - GET /api/v1/daily/runs/ID reads a durable run status and output digest IDs.
+- The [#316 home history](github-pipeline-status.md#b4-daily-same-date-different-runs)
+  reads those existing run records through `GET /api/v1/status`. It keeps
+  different requests on the same JST date separate; no new Writer, route,
+  schedule or retry action is involved.
 
 Interval is 3600-86400 seconds (default 86400); merely saving settings
 does not execute an effect. Same request IDs replay the same receipt.

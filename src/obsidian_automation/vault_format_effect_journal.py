@@ -14,7 +14,7 @@ import secrets
 import sqlite3
 import stat
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -27,6 +27,9 @@ _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _TERMINAL = ("verified_remote_effect", "verified_no_effect")
 # sqlite3.Connection exposes no SQLite VFS database FD to Python.
 # Linux /proc/self/fd is required; ambiguous or unavailable -> deny.
+# The FD table is shared by threads (and by separate instances). A short
+# Owner SQL operation must not create/close descriptors during a peer's
+# inventory, even if the peer is looking at a different Owner database.
 _FD_DISCOVERY = threading.RLock()
 
 
@@ -167,7 +170,8 @@ class OwnerEffectJournal:
         # Bootstrap is explicitly operator-controlled, NEVER startup/recovery.
         # If one member of the pair survives, bootstrap must refuse.
         if bootstrap:
-            self._bootstrap_new()
+            with _FD_DISCOVERY:
+                self._bootstrap_new()
         self._pin_existing()
 
     @staticmethod
@@ -391,26 +395,32 @@ class OwnerEffectJournal:
             raise JournalDenied("journal_unavailable") from None
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
-        db = self._connect()
-        try:
-            self._verify_connection_file(db)
-            db.execute("BEGIN IMMEDIATE")
-            self._verify_connection_file(db)
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        # _connect verifies the actual SQLite FD. Its own discovery lock
+        # alone is insufficient: a peer's later COMMIT/ROLLBACK/close can
+        # retire a rollback-journal FD between our fstat and readlink.
+        with _FD_DISCOVERY, closing(self._connect()) as db:
             yield db
-            self._verify_connection_file(db)
-            db.execute("COMMIT")
-            # If postcommit verification fails, acknowledge NO success.
-            self._verify_connection_file(db)
-        except BaseException:
-            if db.in_transaction:
-                try:
-                    db.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            raise
-        finally:
-            db.close()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._connection() as db:
+            try:
+                self._verify_connection_file(db)
+                db.execute("BEGIN IMMEDIATE")
+                self._verify_connection_file(db)
+                yield db
+                self._verify_connection_file(db)
+                db.execute("COMMIT")
+                # If postcommit verification fails, acknowledge NO success.
+                self._verify_connection_file(db)
+            except BaseException:
+                if db.in_transaction:
+                    try:
+                        db.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                raise
 
     @staticmethod
     def _gate(db: sqlite3.Connection) -> tuple:
@@ -435,23 +445,21 @@ class OwnerEffectJournal:
                 "pending_unconfirmed" if unresolved else "complete")
 
     def status(self) -> dict:
-        db = self._connect()
         try:
-            db.execute("BEGIN")
-            row = self._gate(db)
-            active, unresolved = self._counts(db)
-            self._verify_connection_file(db)
-            db.execute("COMMIT")
-            self._verify_connection_file(db)
-            return dict(state=row[0], reason=row[1], boot_epoch=row[2],
-                        boot_reconciled=bool(row[3]),
-                        credential_generation=row[4], credential_epoch=row[5],
-                        last_rotation_epoch=row[6], rotation_target=row[7],
-                        active=active, outstanding=unresolved)
+            with self._connection() as db:
+                db.execute("BEGIN")
+                row = self._gate(db)
+                active, unresolved = self._counts(db)
+                self._verify_connection_file(db)
+                db.execute("COMMIT")
+                self._verify_connection_file(db)
+                return dict(state=row[0], reason=row[1], boot_epoch=row[2],
+                            boot_reconciled=bool(row[3]),
+                            credential_generation=row[4], credential_epoch=row[5],
+                            last_rotation_epoch=row[6], rotation_target=row[7],
+                            active=active, outstanding=unresolved)
         except sqlite3.Error:
             raise JournalDenied("journal_unavailable") from None
-        finally:
-            db.close()
 
     def owner_start_boot(self) -> int:
         """Explicit Owner lifecycle boundary. NOT called on handle creation."""

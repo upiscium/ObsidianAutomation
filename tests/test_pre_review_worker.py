@@ -766,6 +766,7 @@ def test_evaluator_diagnostics_preserve_three_attempt_exhaustion(
             "exception_class": "OpenAICompatibleProviderError",
             "diagnostic_code": "provider_response_contract",
         }
+        assert result["state"] == ("retry_exhausted" if attempt_index == 3 else "retryable_failure")
 
     idle = worker.run_evaluator_worker(
         state,
@@ -812,6 +813,7 @@ def test_generator_provider_failure_is_bounded_to_three_attempts(
         )
         assert result["status"] == "retryable_failure"
         assert result["attempt_id"]
+        assert result["state"] == ("retry_exhausted" if index == 3 else "retryable_failure")
 
     idle = worker.run_generator_worker(
         state,

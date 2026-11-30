@@ -87,6 +87,7 @@ RECIPE_STAGE = "recipes"
 DB_NAME = "pre-review-jobs.sqlite3"
 PIPELINE_NAME = "knowledge-pre-review-v0"
 RECORD_VERSION = 1
+DEFAULT_MAX_ATTEMPTS = 3
 MAX_RECIPE_BYTES = 64 * 1024
 MAX_METADATA_CHARS = 512
 _IMPLEMENTATION_REVISION_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -641,6 +642,12 @@ def _connect_rw(ai_root: Path) -> sqlite3.Connection:
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
             exception_class TEXT NOT NULL,
             diagnostic_code TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS attempt_retry_limits (
+            attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES attempts(attempt_id),
+            max_attempts INTEGER NOT NULL CHECK (
+                typeof(max_attempts) = 'integer' AND max_attempts BETWEEN 1 AND 10
+            )
         );
         CREATE TABLE IF NOT EXISTS stage_outputs (
             generation_id TEXT NOT NULL REFERENCES generations(generation_id),
@@ -1277,6 +1284,44 @@ def _validate_output_chain(
     return normalized
 
 
+def _validated_max_attempts(value: int) -> int:
+    if type(value) is not int or not 1 <= value <= 10:
+        raise PreReviewJobError("max_attempts must be an integer in [1, 10]")
+    return value
+
+
+def _insert_running_attempt(
+    conn: sqlite3.Connection, generation_id: str, stage: str,
+    index: int, max_attempts: int, now: str,
+) -> str:
+    """Pin the effective stage limit in the same transaction as admission."""
+    attempt_id = _attempt_id(generation_id, stage, index)
+    conn.execute(
+        "INSERT INTO attempts(attempt_id, generation_id, stage, attempt_index, status, started_at) "
+        "VALUES(?, ?, ?, ?, 'running', ?)",
+        (attempt_id, generation_id, stage, index, now),
+    )
+    conn.execute(
+        "INSERT INTO attempt_retry_limits(attempt_id, max_attempts) VALUES(?, ?)",
+        (attempt_id, max_attempts),
+    )
+    return attempt_id
+
+
+def _retry_failure_state(row: sqlite3.Row) -> str:
+    """The attempt remains failed/interrupted; only its generation can exhaust."""
+    limit = row["max_attempts"]
+    if limit is None:
+        # Pre-upgrade claim: do not invent a historical budget. The existing
+        # claim-time count check still applies before admitting another attempt.
+        return "retryable_failure"
+    index = row["attempt_index"]
+    if (type(index) is not int or index < 1
+            or row["attempt_id"] != _attempt_id(row["generation_id"], row["stage"], index)):
+        raise PreReviewJobError("running attempt identity does not match its stage ordinal")
+    return "retry_exhausted" if index >= _validated_max_attempts(limit) else "retryable_failure"
+
+
 def start_attempt(ai_root: Path, generation_id: str, stage: str) -> dict[str, object]:
     digest = _require_sha256(generation_id, label="generation_id")
     stage_name = _validated_stage(stage)
@@ -1310,12 +1355,7 @@ def start_attempt(ai_root: Path, generation_id: str, stage: str) -> dict[str, ob
             (digest, stage_name),
         ).fetchone()
         index = int(row["last_index"]) + 1
-        attempt_id = _attempt_id(digest, stage_name, index)
-        conn.execute(
-            "INSERT INTO attempts(attempt_id, generation_id, stage, attempt_index, status, started_at) "
-            "VALUES(?, ?, ?, ?, 'running', ?)",
-            (attempt_id, digest, stage_name, index, now),
-        )
+        attempt_id = _insert_running_attempt(conn, digest, stage_name, index, DEFAULT_MAX_ATTEMPTS, now)
         if active_state != expected_state:
             conn.execute(
                 "UPDATE generations SET state = ?, updated_at = ? WHERE generation_id = ?",
@@ -1407,8 +1447,10 @@ def complete_attempt(
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT a.generation_id, a.stage, a.status, g.state, g.job_id, g.generation_index "
+            "SELECT a.attempt_id, a.attempt_index, a.generation_id, a.stage, a.status, "
+            "l.max_attempts, g.state, g.job_id, g.generation_index "
             "FROM attempts a JOIN generations g ON g.generation_id = a.generation_id "
+            "LEFT JOIN attempt_retry_limits l ON l.attempt_id = a.attempt_id "
             "WHERE a.attempt_id = ?",
             (digest,),
         ).fetchone()
@@ -1416,7 +1458,7 @@ def complete_attempt(
             raise PreReviewJobError("attempt does not exist")
         if row["status"] != "running":
             raise PreReviewJobError("attempt is already completed")
-        stage = row["stage"]
+        stage = _validated_stage(row["stage"])
         active_state = _STAGE_START[stage][1]
         if row["state"] != active_state:
             raise PreReviewJobError("generation state does not match running attempt")
@@ -1434,7 +1476,7 @@ def complete_attempt(
                 raise PreReviewJobError("stage already has a selected successful output")
             target_state = _STAGE_SUCCESS[stage]
         elif outcome == "retryable_failure":
-            target_state = "retryable_failure"
+            target_state = _retry_failure_state(row)
         elif outcome == "deterministic_reject":
             target_state = "deterministic_reject"
         else:
@@ -1681,9 +1723,10 @@ def _recover_running_stage_attempts(
 ) -> None:
     rows = conn.execute(
         """
-        SELECT a.attempt_id, a.generation_id
+        SELECT a.attempt_id, a.generation_id, a.stage, a.attempt_index, l.max_attempts, g.state
         FROM attempts a
         JOIN generations g ON g.generation_id = a.generation_id
+        LEFT JOIN attempt_retry_limits l ON l.attempt_id = a.attempt_id
         WHERE a.stage = ?
           AND a.status = 'running'
           AND NOT EXISTS (
@@ -1695,6 +1738,8 @@ def _recover_running_stage_attempts(
         (stage,),
     ).fetchall()
     for row in rows:
+        if row["state"] != _STAGE_START[stage][1]:
+            raise PreReviewJobError("generation state does not match running attempt")
         if _load_stage_output_conn(conn, row["generation_id"], stage) is not None:
             raise PreReviewJobError(
                 "running attempt unexpectedly has a selected stage output"
@@ -1705,9 +1750,9 @@ def _recover_running_stage_attempts(
             (now, row["attempt_id"]),
         )
         conn.execute(
-            "UPDATE generations SET state = 'retryable_failure', updated_at = ? "
+            "UPDATE generations SET state = ?, updated_at = ? "
             "WHERE generation_id = ?",
-            (now, row["generation_id"]),
+            (_retry_failure_state(row), now, row["generation_id"]),
         )
 
 
@@ -1715,13 +1760,12 @@ def claim_next_attempt(
     ai_root: Path,
     stage: str,
     *,
-    max_attempts: int = 3,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     max_awaiting_review: int = 8,
     recover_running: bool = False,
 ) -> StageWorkItem | None:
     stage_name = _validated_stage(stage)
-    if type(max_attempts) is not int or not 1 <= max_attempts <= 10:
-        raise PreReviewJobError("max_attempts must be an integer in [1, 10]")
+    _validated_max_attempts(max_attempts)
     if type(max_awaiting_review) is not int or not 1 <= max_awaiting_review <= 100:
         raise PreReviewJobError(
             "max_awaiting_review must be an integer in [1, 100]"
@@ -1827,19 +1871,8 @@ def claim_next_attempt(
             if running is not None:
                 raise PreReviewJobError("generation already has a running attempt")
 
-            attempt_id = _attempt_id(
-                candidate["generation_id"], stage_name, next_index
-            )
-            conn.execute(
-                "INSERT INTO attempts(attempt_id, generation_id, stage, attempt_index, status, started_at) "
-                "VALUES(?, ?, ?, ?, 'running', ?)",
-                (
-                    attempt_id,
-                    candidate["generation_id"],
-                    stage_name,
-                    next_index,
-                    now,
-                ),
+            attempt_id = _insert_running_attempt(
+                conn, candidate["generation_id"], stage_name, next_index, max_attempts, now,
             )
             if active_state != expected_state:
                 conn.execute(

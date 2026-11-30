@@ -10,6 +10,23 @@ The Owner must pre-provision a private 0700 directory. A disposable **explicit b
 
 New state begins CLOSED. An explicit Owner boot transition advances the persisted global boot epoch and turns any previously active attempt into permanently unconfirmed until independent finality is established; its resource key remains fenced. Merely opening another journal handle cannot start a new boot or rearm a Claim. Existing Off/rotation closure takes precedence over reboot. A rejected/doubled Begin cannot recycle its one-shot operation key.
 
+**Concurrent Owner handles on Linux.** The process-wide lock covers each
+short Owner database operation, from before opening SQLite through its last
+inode check and `close()`. This includes read-only status, commit and error
+rollback; explicit provisioning and the initial identity check also take
+the lock. Locking only the FD inventory is insufficient: a peer's ordinary
+write can create a `-journal` FD after the first inventory and close it
+before `readlink` can classify it. We serialize the cooperating operations
+instead of ignoring a missing FD or retrying a Begin. A Begin that commits
+first leaves Off `pending_inflight`; if Off commits first it returns
+`complete` and Begin is denied with `admission_closed`.
+
+This is a thread lock, not an interprocess lock, a Writer permit, or a
+replacement for SQLite's own transaction locking. Unrelated FD activity,
+unreadable procfs, ambiguous main FDs or an inode mismatch still deny the
+operation. There is no lock around a provider request and no provider I/O
+in this component.
+
 Off first closes the Owner-wide gate and only then observes journal-level inflight/unconfirmed/quiescent status. Rotation keeps the gate closed, prevents earlier credential epochs from admission and tracks a pending new digest. This local status is **not** an OS stop ACK or actual Broker credential rotation. The Owner must separately hold the pre-provisioned stable effect flock and verify a trusted Broker generation.
 
 For an independently proven exact operation disposition, the Owner may persist either `verified_remote_effect` or `verified_no_effect`; in one short transaction the journal marks the terminal outcome and releases only that matching target-conflict key. A spent attempt is never removed. Unknown account-wide impact remains quarantined until separately authenticated account-scope finality. Under any ambiguous evidence or SQLite error: no success is acknowledged and no blind PUT retry occurs.

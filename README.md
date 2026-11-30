@@ -28,6 +28,34 @@ updater locks and private ingress pass exact-revision acceptance.
 See [the #300 standalone release scope](docs/releases/300-standalone-20261018.md)
 and [operator deployment boundary](docs/admin-operator-operational-runbook.md).
 
+The nonroot `obsidian-snapshot-app --state …` has separate, default-Off
+**Global System Settings** panels for [Periodic Notes](docs/startup-periodic-notes.md#webui-periodic-run-once-default-off)
+(`--periodic-run-once`), [Recurring Tasks](docs/recurring-task-occurrences.md#webui-recurring-run-once-default-off)
+(`--recurring-run-once`) and [Subscription Sync](docs/subscription-posting-plans.md#webui-run-once-for-a-selected-month-default-off)
+(`--subscription-run-once`). They submit to the existing note jobs, not to
+systemd. None of these flags starts a schedule or qualifies a production DAV provider.
+For a write-free preview instead of Run Once, use
+[`--periodic-dry-run`](docs/startup-periodic-notes.md#webui-explicit-periodic-dry-run-default-off).
+It shows the Daily/Monthly proposals without changing a schedule or creating notes.
+To configure the **saved** Periodic Notes schedule, use
+[`--periodic-schedule-ui`](docs/startup-periodic-notes.md#webui-saved-periodic-schedule-default-off)
+instead of `--periodic-notes`. The first setting is Off. A changed Vault cannot
+inherit an active setting; the UI flag supplies no production write qualification.
+[`--recurring-schedule-ui`](docs/recurring-task-occurrences.md#webui-saved-recurring-schedule-default-off)
+does the same for the **separate Recurring Task job**, instead of `--recurring-tasks`.
+Its dry-run counts missing and preexisting Tasks; it cannot create or reconcile a Task.
+[`--subscription-schedule-ui`](docs/subscription-posting-plans.md#webui-saved-subscription-schedule-default-off)
+manages current-month automatic billing instead of `--subscriptions`. Trial
+shows the Monthly prerequisite and number of proposed entries, not posted expenses.
+All three saved schedules start Off and can share the existing app timer.
+The [pinned Core Generate / Sync adapters](docs/core-manual-run-once.md)
+use these same manual Jobs from a same-origin confirmation page. They retain
+an unknown request ID across tab closure instead of dispatching a new one.
+The [Core Startup profiles and cutover checklist](docs/startup-client-cutover.md)
+distinguish `--feature both` (Periodic stays local) from `--feature all`
+(CSS/Appearance only at Startup; manual Task → Daily linking is unchanged).
+Neither profile activates a server job or changes an installed device.
+
 ## Trust boundary
 
 This repository may contain reusable automation code, schemas, tests, prompts, and container definitions. It must not contain production credentials, private Vault contents, internal endpoints, runner registration data, or environment-specific secrets.

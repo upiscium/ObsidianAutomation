@@ -166,12 +166,28 @@ queued
                       -> awaiting_human_review
 ```
 
-Any active processing state may enter `retryable_failure`, `blocked`, or
-`deterministic_reject`.
+Any active processing state may enter `retryable_failure`, `retry_exhausted`,
+`blocked`, or `deterministic_reject`.
 
 Transient failures are retried at the **same failed stage**, never by silently
-restarting Generator. The automatic worker path allows at most three attempts
-per stage. A fourth claim converts the generation to `retry_exhausted`.
+restarting Generator. Each new claim records its effective stage limit
+(`--max-attempts`, default 3, range 1–10) alongside its ordinal, in the same
+SQLite transaction as admission. The completion transaction writes the failed
+attempt, any diagnostic, and the generation's state together. On the final
+allowed failure the **generation is immediately `retry_exhausted`**. Its
+attempt remains `retryable_failure` (the worker event's `status`); the
+worker event's `state` describes the generation. No fourth claim, timer tick
+or provider call is required. A successful final attempt still advances.
+
+After a commit, fresh status projections and Management API observations show
+exhaustion as critical; a stale projection is not proof of current state.
+Before commit, readers cannot see a half-completed attempt. Duplicate or stale
+completion is rejected without rewriting history. A newly configured limit
+can govern a **new** claim but cannot retroactively grant more attempts to a
+generation already exhausted. This only changes settlement of attempts the
+scheduler counts today. Provider availability, probes and any exemption from
+the semantic retry budget are separate (#195); a diagnostic or reason string
+is not evidence of provider recovery and does not grant a budget exemption.
 
 `blocked` represents recipe/runtime/binding drift that requires operator
 attention. `deterministic_reject` is reserved for deterministic Validator
@@ -290,6 +306,26 @@ recording a diagnostic. Read-only attempt history also tolerates a database
 that has not yet been opened by a current writer and reports `diagnostic=null`
 for historical attempts.
 
+`attempt_retry_limits` uses the same additive approach. There is no historical
+backfill: if the runtime that admitted an attempt recorded no limit, its
+completion stays `retryable_failure`, not a guessed exhaustion based on
+today's default. Existing pending failures are not rewritten on startup or by
+a status read. For a known pending generation and failed stage, an operator
+may inspect the latest ordinal with a **read-only** database connection:
+
+```sql
+SELECT g.state, a.attempt_index, a.status
+FROM generations g JOIN attempts a USING (generation_id)
+WHERE g.generation_id = :generation_id AND a.stage = :failed_stage
+ORDER BY a.attempt_index DESC LIMIT 1;
+```
+
+Compare that indexed, single-stage result with the worker's known historical
+limit, if available; without it, keep the pending-failure warning. On the next
+ordinary claim the existing stage-count check reconciles a legacy generation
+at/over the active limit **before** admitting another attempt. Do not run a
+worker merely to inspect status, or reset an exhausted generation in bulk.
+
 Recipes remain immutable content-addressed JSON files so a job can always prove
 which fixed recipe it references even if future deployment defaults change.
 
@@ -316,7 +352,8 @@ or all-artifact orchestration runner.
 
 A worker invocation processes at most one generation/stage. A service restart
 may find a prior `running` attempt left by a crash; it marks that attempt
-`interrupted` and starts a new attempt without adopting unselected artifacts.
+`interrupted` and settles against its recorded limit. Only an eligible
+generation may get a new attempt; recovery never adopts unselected artifacts.
 
 Generator backpressure stops new generation claims when eight current
 generations are already `awaiting_human_review`.

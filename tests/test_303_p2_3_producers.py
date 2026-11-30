@@ -11,6 +11,7 @@ import pytest
 
 from obsidian_automation import snapshot_app
 from obsidian_automation import vault_bindings as vb
+from obsidian_automation.b4_periodic_note import B4DailyPrerequisite
 from obsidian_automation.github_daily_deterministic_writer import publish_verified_daily
 from obsidian_automation.github_daily_progress import DailyProgressError, daily_target_path
 from obsidian_automation.vault_layout import DEFAULT_ROLE_FOLDERS, physical_path
@@ -18,6 +19,8 @@ from test_github_daily_deterministic_writer import (  # noqa: F401 (fixture)
     EXPECTED_URL, JST_YESTERDAY, SyntheticDailyDAV, previous_jst_preview,
 )
 from test_303_p2_2_consumers import _root, folders, write_record
+from test_303_v1d_vault_root_activation import FakeFence
+from test_periodic_note_create import setup as periodic_setup
 
 MAPPED_URL = EXPECTED_URL.replace("/Vault/00-DailyNote/", "/Vault/Journal/Daily/")
 
@@ -97,8 +100,8 @@ def test_publisher_writes_the_folder_its_own_guard_verified(previous_jst_preview
 
 def test_publisher_is_guarded_and_b4_no_longer_refuses_a_mapping():
     source = inspect.getsource(snapshot_app.main)
-    assert "make_daily_publisher(daily_setup, daily_state, store,\n" in source
-    assert "daily_guard, layout)" in source
+    assert "daily_job.publisher = make_daily_publisher(" in source
+    assert "daily_guard, layout, periodic=B4DailyPrerequisite(fence)" in source
     guards = snapshot_app.job_guards(object())
     assert guards["daily"]._unmapped == ()
 
@@ -114,7 +117,8 @@ def test_real_publisher_refusal_sends_nothing_and_is_classified(previous_jst_pre
     server["ObsidianVault/Journal/Daily"] = "00000999recreated"
     guard = vb.RoleGuard(_root(state, server), ("project", "daily"))
     publisher = snapshot_app.make_daily_publisher(
-        setup, setup.state, store, guard, lambda role: vb.physical_folder(state, role))
+        setup, setup.state, store, guard, lambda role: vb.physical_folder(state, role),
+        periodic=B4DailyPrerequisite(FakeFence()))
     with pytest.raises(DailyStageFailure) as err:
         publisher(receipt)
     assert (err.value.stage, err.value.code) == ("publication", "vault_root_refused")
@@ -136,22 +140,24 @@ def test_other_publisher_stage_markers_stay_unconfirmed(tmp_path):
     assert (row["failure_stage"], row["failure_code"]) == ("publication", "outcome_unconfirmed")
 
 
-def test_real_publisher_writes_the_mapped_folder(previous_jst_preview, tmp_path, monkeypatch):
-    store, setup, receipt = previous_jst_preview
-    state = tmp_path / "bindings"
-    state.mkdir()
-    write_record(state, daily="Journal/Daily")
-    guard = vb.RoleGuard(_root(state, folders(state, daily="Journal/Daily")),
-                         ("project", "daily"))
-    dav = MappedDAV(MAPPED_URL)
+def test_real_publisher_writes_the_mapped_folder(previous_jst_preview, periodic_setup, monkeypatch):
+    _, setup, receipt = previous_jst_preview
+    store, server = periodic_setup
+    guard = snapshot_app.job_guards(snapshot_app.JobRootGuard(
+        store, transport_factory=lambda _: server.nc))["daily"]
     import obsidian_automation.snapshot_app as app
     real = app.publish_verified_daily
     monkeypatch.setattr(app, "publish_verified_daily",
-                        lambda *a, **kw: real(*a, transport=dav, **kw))
+                        lambda *a, **kw: real(*a, transport=server.section_request, **kw))
     publisher = app.make_daily_publisher(
-        setup, setup.state, store, guard, lambda role: vb.physical_folder(state, role))
+        setup, setup.state, store, guard, lambda role: vb.physical_folder(store.state, role),
+        periodic=B4DailyPrerequisite(FakeFence(), qualified_scope=server.qualification,
+                                     transport_factory=server.factory))
     assert publisher(receipt)["publication_outcome"] == "applied"
-    assert [m for m, *_ in dav.calls] == ["GET", "PUT", "GET"]
+    writes = [(p, h) for m, p, h in server.calls if m == "PUT"]
+    expected = "Selected Vault/Journal/2026/10/2026-10-05.md"
+    assert [p for p, _ in writes] == [expected, expected]
+    assert writes[0][1]["If-None-Match"] == "*" and "If-Match" in writes[1][1]
 
 
 def test_mapped_ambiguous_put_reads_back_the_mapped_url(previous_jst_preview):

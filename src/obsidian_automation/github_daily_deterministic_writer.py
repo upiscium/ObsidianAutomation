@@ -6,12 +6,14 @@ does nothing unless its callable is explicitly invoked by an opted-in app.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import re
 from typing import Callable
 
+from .b4_periodic_note import B4DailyPrerequisite
 from .github_daily_deterministic_digest import DeterministicDigestError
 from .github_daily_progress import (
     DailyProgressConflict, DailyProgressError, HTTPTransport,
@@ -62,8 +64,9 @@ def publish_verified_daily(
     transport: HTTPTransport | None = None,
     timeout: float = 30.0,
     layout: Callable[[str], str] | None = None,
+    periodic: B4DailyPrerequisite | None = None,
 ) -> dict[str, object]:
-    """Apply only one verified B4 section, never create a missing Daily Note.
+    """Apply one verified B4 section. Only the separate prerequisite can create.
 
     A successful receipt proves exact canonical post-GET bytes. The existing
     Writer's strong ETag, If-Match, ambiguous transport handling, frontmatter,
@@ -110,13 +113,16 @@ def publish_verified_daily(
         remote_path = physical_path(section.target_path, layout)
     except ValueError as exc:
         raise DailyProgressError("Daily role mapping unavailable") from exc
-    outcome, before, after = _apply_project_progress_section(
-        section, base_url=base,
-        username=source["nextcloud_user"],
-        password=source["nextcloud_password"],
-        timeout=timeout, transport=transport,
-        remote_path=None if remote_path == section.target_path else remote_path,
-    )
+    gate = (periodic.handoff(shared, day, source, build_target_url(base, remote_path))
+            if periodic is not None else nullcontext(None))
+    with gate as precondition:
+        outcome, before, after = _apply_project_progress_section(
+            section, base_url=base,
+            username=source["nextcloud_user"],
+            password=source["nextcloud_password"],
+            timeout=timeout, transport=transport, precondition=precondition,
+            remote_path=None if remote_path == section.target_path else remote_path,
+        )
     if outcome not in _GOOD:
         raise DailyProgressError("unverified remote publication outcome")
     # A source swap during a long remote write must not leave a green receipt

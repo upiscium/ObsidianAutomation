@@ -21,6 +21,7 @@ jobs:
       - name: Build, validate, and publish projection
         env:
           AUTOMATION_REF: ${{ vars.OBSIDIAN_AUTOMATION_REF }}
+          RECORD_PUBLIC_REF: ${{ vars.OBSIDIAN_RECORD_PUBLIC_REF }}
           CORE_DEPLOY_KEY: ${{ secrets.OBSIDIAN_CORE_DEPLOY_KEY }}
           CORE_KNOWN_HOSTS: ${{ secrets.OBSIDIAN_CORE_KNOWN_HOSTS }}
         run: |
@@ -36,12 +37,11 @@ jobs:
           fi
 
           vault_dir="${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is not set}"
-          work_dir="${RUNNER_TEMP:-/tmp}/obsidian-publication-${GITHUB_RUN_ID:-$$}"
+          work_dir="$(mktemp -d -- "${RUNNER_TEMP:-/tmp}/obsidian-publication.XXXXXXXX")"
           automation_dir="${work_dir}/ObsidianAutomation"
           core_dir="${work_dir}/ObsidianCore"
           ssh_dir="${work_dir}/ssh"
 
-          rm -rf "$work_dir"
           install -m 700 -d "$ssh_dir"
           trap 'rm -rf "$work_dir"' EXIT
 
@@ -68,9 +68,48 @@ jobs:
           )
 
           after="$(git -C "$core_dir" rev-parse HEAD)"
+          push_rc=0
+          # Private, per-invocation envelope. Bind at dispatch, not when a
+          # later observer finds a matching SHA. Do not put IDs in public Git.
+          dispatch_header() {
+            printf 'OA316-DISPATCH/1\n%s\n%s\n%s\n%s\n%s\n' \
+              "${GITHUB_REPOSITORY_ID:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" "$before" "$after"
+          }
+          if [ "${RECORD_PUBLIC_REF:-}" = true ]; then
+            # Open a private spool *before* dispatch; keep exact bytes, including
+            # the terminal newline. If capture is unavailable, the single
+            # ordinary send still runs and no run-specific proof can be minted.
+            report=/dev/null
+            if capture="$(mktemp -- "$work_dir/ref-send.XXXXXXXX")" &&
+               dispatch_header >"$capture" && exec {report_fd}>>"$capture"; then
+              report="$capture"
+            else
+              exec {report_fd}>/dev/null
+            fi
+          fi
           if [ "$before" = "$after" ]; then
             echo "Public projection is already up to date."
-            exit 0
+            dispatch=not_sent
+          else
+            dispatch=push_returned
+            if [ "${RECORD_PUBLIC_REF:-}" = true ]; then
+              LC_ALL=C git -C "$core_dir" -c core.abbrev=40 push --porcelain --no-follow-tags origin \
+                "${after}:refs/heads/main" >&"$report_fd" || { push_rc=$?; dispatch=push_error; }
+            else
+              git -C "$core_dir" push origin HEAD:main || { push_rc=$?; dispatch=push_error; }
+            fi
           fi
 
-          git -C "$core_dir" push origin HEAD:main
+          # Optional local, read-only GitHub observation, never a reason to
+          # retry a push. Do not hand the deploy key or SSH environment to it.
+          if [ "${RECORD_PUBLIC_REF:-}" = true ]; then
+            exec {report_fd}>&-
+            env -i PATH="$PATH" PYTHONPATH="$automation_dir/src" \
+              GITHUB_REPOSITORY_ID="${GITHUB_REPOSITORY_ID:-}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+              GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" python3 -P \
+              -m obsidian_automation.github_publication_check \
+              --checkout "$core_dir" --policy "$automation_dir/configs/public-export.example.toml" \
+              --before "$before" --candidate "$after" --dispatch "$dispatch" --dispatch-report <"$report" \
+              || echo "Public ref observation unavailable or not matched; no retry." >&2
+          fi
+          exit "$push_rc"

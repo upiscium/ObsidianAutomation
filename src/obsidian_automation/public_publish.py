@@ -32,6 +32,10 @@ from .public_export import (
 
 PROJECTION_COMMIT_SUBJECT = "Sync public projection from ObsidianVault"
 PROJECTION_COMMIT_MARKER = "Obsidian-Projection: v1"
+# Fixed ObsidianCore repository paths, not configurable Vault role folders.
+# The sandbox allowlist must use exactly the same paths as the publisher.
+CORE_VALIDATOR = "98-System/99-dev/validate-repo.mjs"
+CORE_TEST_DIR = "98-System/99-dev/test"
 
 
 class PublishError(RuntimeError):
@@ -88,25 +92,30 @@ def _assert_clean_repository(repository: Path) -> None:
         raise PublishError("destination repository must be clean before publishing")
 
 
-def _validate_obsidian_core(repository: Path) -> None:
+def _validate_obsidian_core(repository: Path, *, isolated: bool = False) -> None:
     repository = repository.resolve()
 
     _run(["git", "diff", "--check"], cwd=repository)
 
-    validator = repository / "98-System/99-dev/validate-repo.mjs"
+    validator = repository / CORE_VALIDATOR
     if not validator.is_file():
         raise PublishError(f"ObsidianCore validator is missing: {validator}")
 
-    test_root = repository / "98-System/99-dev/test"
+    test_root = repository / CORE_TEST_DIR
     tests = sorted(test_root.glob("*.test.mjs"))
     if not tests:
         raise PublishError(f"ObsidianCore tests are missing: {test_root}")
 
-    _run(["node", validator.relative_to(repository).as_posix()], cwd=repository)
-    _run(
-        ["node", "--test", *(path.relative_to(repository).as_posix() for path in tests)],
-        cwd=repository,
-    )
+    for argv in ([validator.relative_to(repository).as_posix()],
+                 ["--test", *(path.relative_to(repository).as_posix() for path in tests)]):
+        if isolated:
+            from .publication_node_sandbox import isolated_node, SandboxUnavailable
+            try:
+                isolated_node(repository, argv)
+            except SandboxUnavailable:
+                raise PublishError("isolated_core_validation_unavailable") from None
+        else:
+            _run(["node", *argv], cwd=repository)
     _run(["git", "diff", "--check"], cwd=repository)
 
 
@@ -295,6 +304,7 @@ def publish_projection(
     author_name: str,
     author_email: str,
     validate_core: bool = True,
+    isolated_node: bool = False,
 ) -> PublishResult:
     destination = destination.resolve()
     _assert_clean_repository(destination)
@@ -333,8 +343,12 @@ def publish_projection(
         # generated commit to advance the public projection baseline without
         # rewriting any repository content. A repository with no historical marker
         # can also establish its baseline only when source and destination are exact.
+        if isolated_node:
+            # The authenticated P1 caller retains a validation witness even
+            # for a no-change plan. Never issue it just because Git is clean.
+            _validate_obsidian_core(destination, isolated=True)
         if baseline is None or drift:
-            if validate_core:
+            if validate_core and not isolated_node:
                 _validate_obsidian_core(destination)
             commit_sha = _commit_projection(
                 destination,
@@ -353,7 +367,9 @@ def publish_projection(
     if not changes:
         raise PublishError("projection plan reported changes but apply produced no changes")
 
-    if validate_core:
+    if isolated_node:
+        _validate_obsidian_core(destination, isolated=True)
+    elif validate_core:
         _validate_obsidian_core(destination)
 
     _run(["git", "add", "-A"], cwd=destination)
@@ -386,6 +402,7 @@ def _parser() -> argparse.ArgumentParser:
         "--destination", type=Path, required=True, help="Clean ObsidianCore Git repository root."
     )
     parser.add_argument("--config", type=Path, required=True, help="Public Exporter TOML config.")
+    parser.add_argument("--isolate-node", action="store_true", help="Require offline OS isolation for both Core checks")
     parser.add_argument(
         "--commit-message",
         default=PROJECTION_COMMIT_SUBJECT,
@@ -412,6 +429,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             commit_message=args.commit_message,
             author_name=args.author_name,
             author_email=args.author_email,
+            isolated_node=args.isolate_node,
         )
     except PublishError as exc:
         print(f"error: {exc}", file=sys.stderr)
