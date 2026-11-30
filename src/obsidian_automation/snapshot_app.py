@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from contextlib import nullcontext
+import re
 import tomllib
 from pathlib import Path
 
 from .admin_dashboard import make_server
 from .snapshot_adapter import Connections, SnapshotAdapter
 from .snapshot_job import SnapshotJob
+from .b2_publication import receive_run
 from .snapshot_setup import SetupStore
 from .github_daily_job import DailyJob, DailyStageFailure
 from .github_b3_observer_job import B3ObserverJob
@@ -113,6 +116,42 @@ def guard_snapshot_runner(guard, runner):
     return guarded
 
 
+def make_snapshot_runner(store, provisioned, *, repository_id=None, endpoint_sha256=None, settle_seconds=10):
+    """Return a B2 runner, not a publisher. The optional observations never send."""
+    from .b2_publication_origin import B2Origin
+    from .snapshot_setup import observe_publisher_origin
+
+    def run(run_id):
+        if store is not None and repository_id is not None:
+            current, generation = store.publisher_connections()
+        else:
+            current, generation = store.connections() if store else provisioned, None
+        if current is None:
+            return "failed", "sync", None
+        adapter = SnapshotAdapter(current, settle_seconds=settle_seconds)
+        if (repository_id is None or store is None or not generation or current.branch != "main"
+                or hashlib.sha256(current.git_remote.encode()).hexdigest() != endpoint_sha256):
+            return adapter(run_id)
+        # Only the enrolled shared SetupStore is eligible. Snapshot runs once
+        # with its original configuration even when optional provenance is missing.
+        try:
+            endpoint = observe_publisher_origin(store, generation=generation, repository_id=repository_id, source_sha=None)
+        except Exception:
+            endpoint = None  # optional evidence cannot suppress or retry the B2 run
+        result = adapter(run_id)
+        status, stage, sha = result
+        if (endpoint is not None and status in ("saved", "no_changes") and stage == "verify" and sha
+                and endpoint == endpoint_sha256):
+            try:
+                if observe_publisher_origin(store, generation=generation, repository_id=repository_id,
+                                            source_sha=sha) == endpoint:
+                    return B2Origin(run_id, status, sha, generation, repository_id, endpoint)
+            except Exception:
+                pass  # B2's own verified result is distinct from the optional handoff
+        return result
+    return run
+
+
 def guard_daily_runner(guard, runner):
     """B4 Preview and its publication (same run) are both behind this check."""
     def guarded():
@@ -140,6 +179,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Nonroot snapshot dashboard; opt-in deployment only")
     parser.add_argument("--config", type=Path, help="Legacy provisioned connection file")
     parser.add_argument("--state", type=Path, help="Fresh service-owned state directory")
+    parser.add_argument("--publisher-origin-repository-id", type=int, metavar="ID",
+                        help="Record private B2 run provenance for the pinned Gitea repository; never start a Publisher")
+    parser.add_argument("--publisher-origin-endpoint-sha256", help="Pin the exact private HTTPS clone URL by its SHA-256")
+    parser.add_argument("--publisher-handoff-state", type=Path, help="Notify a preprovisioned private Publisher "
+                        "directory after B2 commits (ID only; never run a validator or push)")
     parser.add_argument("--port", type=int, default=8370)
     parser.add_argument("--bind", default="127.0.0.1",
                         help="Explicit RFC1918/LAN IPv4 for a trusted private dashboard; "
@@ -160,6 +204,16 @@ def main() -> int:
              "role folder mapping (daily, project, system); default OFF",
     )
     args = parser.parse_args()
+    capture = args.publisher_origin_repository_id is not None
+    if (capture != (args.publisher_origin_endpoint_sha256 is not None)
+            or capture and (args.state is None or not 0 < args.publisher_origin_repository_id < 2**63
+                            or not re.fullmatch(r"[0-9a-f]{64}", args.publisher_origin_endpoint_sha256))):
+        parser.error("publisher origin capture requires --state, a positive repository ID and an exact endpoint digest")
+    inbox = args.publisher_handoff_state
+    if inbox is not None and (not capture or not inbox.is_absolute()
+                              or inbox.resolve().is_relative_to(args.state.resolve())
+                              or args.state.resolve().is_relative_to(inbox.resolve())):
+        parser.error("publisher handoff requires pinned capture and a separate absolute Publisher state directory")
     if args.vault_root_ui and args.state is None:
         parser.error("--vault-root-ui requires the fresh shared --state app")
     if args.vault_bindings_ui and args.state is None:
@@ -190,11 +244,11 @@ def main() -> int:
     root_guard = (JobRootGuard(store, transport_factory=https_transport_factory)
                   if store is not None else None)
 
-    def unguarded_runner(run_id):
-        current = store.connections() if store else c
-        return SnapshotAdapter(current, settle_seconds=10)(run_id) if current else ("failed", "sync", None)
-
+    unguarded_runner = make_snapshot_runner(store, c, repository_id=args.publisher_origin_repository_id,
+                                            endpoint_sha256=args.publisher_origin_endpoint_sha256)
     runner = guard_snapshot_runner(root_guard, unguarded_runner)
+    origin_sink = (make_origin_sink(state, inbox, args.publisher_origin_repository_id, args.publisher_origin_endpoint_sha256)
+                   if inbox is not None else None)
 
     # The fresh one-user app owns both B2 and B4. B4 is opt-in and Off until
     # GitHub credentials and a pull-only local Project mirror are configured.
@@ -267,7 +321,8 @@ def main() -> int:
     with make_server(port=args.port, bind_address=args.bind,
                      snapshot_setup=store) as server, _job_context(
             state, runner, configured=c is not None,
-            connection_generation=store.generation() if store else None) as job, daily_context as daily_job, formatter_context as formatter_job, b3_context as b3_job:
+            connection_generation=store.generation() if store else None,
+            origin_sink=origin_sink) as job, daily_context as daily_job, formatter_context as formatter_job, b3_context as b3_job:
         server.snapshot_job = job
         server.daily_job = daily_job
         server.daily_setup = daily_setup
@@ -290,9 +345,16 @@ def main() -> int:
     return 0
 
 
+def make_origin_sink(state: Path, inbox: Path, repository_id: int, endpoint_sha256: str):
+    def receive(run_id):
+        receive_run(state, inbox, run_id=run_id, repository_id=repository_id, endpoint_sha256=endpoint_sha256)
+    return receive
+
+
 class _job_context:
-    def __init__(self, state, runner, configured=True, connection_generation=None):
-        self.job = SnapshotJob(state, runner, configured=configured, connection_generation=connection_generation)
+    def __init__(self, state, runner, configured=True, connection_generation=None, origin_sink=None):
+        self.job = SnapshotJob(state, runner, configured=configured, connection_generation=connection_generation,
+                               origin_sink=origin_sink)
 
     def __enter__(self):
         return self.job

@@ -14,9 +14,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+from typing import TYPE_CHECKING
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from .publication_https_source import PrivateSource
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _MAIN = "refs/heads/main"
@@ -230,15 +234,18 @@ def _atomic_receipt(path: Path, value: dict[str, object]) -> None:
 
 
 def _run_publisher(
-    source: Path, core: Path, policy: Path, *, env: dict[str, str], cwd: Path
+    source: Path, core: Path, policy: Path, *, env: dict[str, str], cwd: Path,
+    isolated: bool = False,
 ) -> None:
     child_env = dict(env)
     child_env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
     command = [
-        sys.executable, "-m", "obsidian_automation.public_publish",
+        sys.executable, "-P", "-m", "obsidian_automation.public_publish",
         "--source", str(source), "--destination", str(core),
         "--config", str(policy),
     ]
+    if isolated:
+        command.append("--isolate-node")
     try:
         child = subprocess.Popen(
             command, cwd=cwd, env=child_env, stdin=subprocess.DEVNULL,
@@ -362,7 +369,14 @@ def _cached(
     return PreviewResult("already_prepared", key, source, core, candidate, policy)
 
 
-def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> PreviewResult:
+def plan_key(source: str, before: str, policy: str, revision: str) -> str:
+    """Stable v1 *content* key; identities of consumers never go into it."""
+    bound = {"version": _VERSION, "source": source, "core": before, "policy": policy, "revision": revision}
+    return hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+
+
+def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig, *,
+                          private_source: PrivateSource | None = None) -> PreviewResult:
     """Prepare only local Git objects; never attempt a push.
 
     Caller must bind evidence to the trusted B2 status provider. Merely constructing
@@ -370,7 +384,11 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
     """
     source_sha = _source_sha(evidence)
     revision = _sha(config.publisher_revision)
-    _validate_url(config.source_url, fixture=config.allow_file_fixture, core=False)
+    if private_source is None:
+        _validate_url(config.source_url, fixture=config.allow_file_fixture, core=False)
+    elif (private_source.url != config.source_url or private_source.origin.source_sha != source_sha
+          or config.allow_file_fixture):
+        raise PreviewError("reader_origin_mismatch")
     _validate_url(config.core_url, fixture=config.allow_file_fixture, core=True)
     policy = _policy_sha(config.policy_path)
     _private_dir(config.state_dir)
@@ -390,20 +408,27 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
         except BlockingIOError as exc:
             raise PreviewError("busy") from exc
         with tempfile.TemporaryDirectory(prefix=".publisher-home-", dir=state) as home_name:
-            env = _git_env(Path(home_name), fixture=config.allow_file_fixture)
-            if _remote_head(config.source_url, env=env, cwd=state) != source_sha:
+            scratch = Path(home_name)
+            env = _git_env(scratch, fixture=config.allow_file_fixture)
+            if private_source is not None:
+                env["PATH"] = "/usr/bin:/bin"
+                fetched = private_source.acquire(scratch)
+            elif _remote_head(config.source_url, env=env, cwd=state) != source_sha:
                 raise PreviewError("snapshot_ref_mismatch")
             core_sha = _remote_head(config.core_url, env=env, cwd=state)
-            bound = {
-                "version": _VERSION, "source": source_sha,
-                "core": core_sha, "policy": policy, "revision": revision,
-            }
-            key = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+            key = plan_key(source_sha, core_sha, policy, revision)
             receipt = state / "receipts" / f"{key}.json"
             run_dir = state / "runs" / key
             if receipt.exists() or receipt.is_symlink():
-                return _cached(receipt, run_dir, source=source_sha, core=core_sha,
-                               policy=policy, revision=revision, key=key, env=env)
+                if private_source is not None:
+                    _check_reader_validation(run_dir, source_sha, core_sha)
+                result = _cached(receipt, run_dir, source=source_sha, core=core_sha,
+                                 policy=policy, revision=revision, key=key, env=env)
+                if private_source is not None:
+                    private_source.verify_tip(scratch)
+                    if _remote_head(config.core_url, env=env, cwd=state) != core_sha:
+                        raise PreviewError("core_moved_after_preview")
+                return result
             if run_dir.exists() or run_dir.is_symlink():
                 raise PreviewError("unreconciled_prior_run")
             try:
@@ -422,27 +447,43 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
             try:
                 frozen_policy = run_dir / "policy.toml"
                 _freeze_policy(config.policy_path, frozen_policy, policy)
-                _clone_exact(config.source_url, run_dir / "source", source_sha,
-                             env=env, cwd=run_dir)
-                _clone_exact(config.core_url, run_dir / "core", core_sha,
-                             env=env, cwd=run_dir)
-                _run_publisher(run_dir / "source", run_dir / "core", frozen_policy,
-                               env=env, cwd=run_dir)
+                isolated = private_source is not None
+                # On the authenticated path keep any unconfirmed local commit
+                # out of the retained plan, including on a late identity change.
+                work = scratch if isolated else run_dir
+                source, core = work/"source", work/"core"
+                if not isolated:
+                    _clone_exact(config.source_url, source, source_sha, env=env, cwd=run_dir)
+                elif fetched != source:
+                    raise PreviewError("snapshot_checkout_mismatch")
+                _clone_exact(config.core_url, core, core_sha, env=env, cwd=work)
+                if isolated:
+                    private_source.verify_tip(scratch)
+                _run_publisher(source, core, frozen_policy, env=env, cwd=work,
+                               **({"isolated":True} if isolated else {}))
                 # The validation step executes repository-owned Node code.
                 # Reject inputs or frozen policy altered during that step.
-                if (_git(["rev-parse", "HEAD"], env=env, cwd=run_dir / "source") != source_sha
-                    or _git(["status", "--porcelain"], env=env, cwd=run_dir / "source")):
+                if (_git(["rev-parse", "HEAD"], env=env, cwd=source) != source_sha
+                    or _git(["status", "--porcelain"], env=env, cwd=source)):
                     raise PreviewError("source_worktree_mutated")
                 if _policy_sha(frozen_policy) != policy:
                     raise PreviewError("policy_mutated")
-                candidate = _candidate_sha(run_dir / "core", core_sha, env=env,
+                candidate = _candidate_sha(core, core_sha, env=env,
                                            policy_path=frozen_policy)
-                _assert_projection_converged(run_dir / "source", run_dir / "core",
-                                             frozen_policy)
-                if _remote_head(config.source_url, env=env, cwd=state) != source_sha:
+                _assert_projection_converged(source, core, frozen_policy)
+                if isolated:
+                    private_source.verify_tip(scratch)
+                elif _remote_head(config.source_url, env=env, cwd=state) != source_sha:
                     raise PreviewError("source_moved_after_preview")
                 if _remote_head(config.core_url, env=env, cwd=state) != core_sha:
                     raise PreviewError("core_moved_after_preview")
+                if isolated:
+                    private_source.admission()
+                    source.rename(run_dir/"source")
+                    core.rename(run_dir/"core")
+                    _atomic_receipt(run_dir/"reader-validation.json",
+                                    {"version":1,"source_sha":source_sha,"core_before_sha":core_sha,
+                                     "validation":"isolated_node_required"})
                 status = "candidate_prepared" if candidate else "no_changes"
                 _atomic_receipt(receipt, {
                     "version": _VERSION, "run_key": key, "status": status,
@@ -461,3 +502,15 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
                 raise
     finally:
         os.close(fd)
+
+
+def _check_reader_validation(run_dir, source_sha, core_sha):
+    """A legacy preview cannot supply an OS-isolation witness to a credentialed invocation."""
+    from .b2_publication import _record
+    try:
+        record = _record(run_dir/"reader-validation.json")
+    except (OSError, ValueError):
+        raise PreviewError("reader_validation_unconfirmed") from None
+    if (type(record.get("version")) is not int or record != {
+            "version":1, "source_sha":source_sha, "core_before_sha":core_sha,"validation":"isolated_node_required"}):
+        raise PreviewError("reader_validation_unconfirmed")

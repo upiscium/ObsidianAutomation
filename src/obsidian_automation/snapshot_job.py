@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from .b2_publication_origin import B2Origin, OriginUnavailable, record_origin
+
 _ID = re.compile(r"[a-f0-9]{32}\Z")
 TERMINAL = {"saved", "no_changes", "failed", "unconfirmed"}
 
@@ -29,9 +31,10 @@ class SnapshotJob:
     recovered after a crash is indeterminate and is never replayed.
     """
 
-    def __init__(self, state: Path, runner: Callable[[str], tuple[str, str, str | None]],
+    def __init__(self, state: Path, runner: Callable[[str], tuple[str, str, str | None] | B2Origin],
                  *, configured: bool = True, clock: Callable[[], float] = time.time,
-                 connection_generation: str | None = None):
+                 connection_generation: str | None = None,
+                 origin_sink: Callable[[str], None] | None = None):
         self.state = state
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._lock_file = (state / "snapshot.lock").open("a+b")
@@ -60,6 +63,7 @@ class SnapshotJob:
         self.db.execute("UPDATE runs SET status='unconfirmed',stage='interrupted',completed=? WHERE status IN ('queued','running')", (clock(),))
         self.db.commit()
         self.runner, self.configured, self.clock = runner, configured, clock
+        self.origin_sink = origin_sink
         self._lock = threading.RLock()
         self._worker: threading.Thread | None = None
         self._stop = threading.Event()
@@ -152,18 +156,52 @@ class SnapshotJob:
         with self._lock:
             with self.db:
                 self.db.execute("UPDATE runs SET status='running',stage='running' WHERE run_id=?", (run_id,))
+                original_binding = self.db.execute("SELECT generation FROM connection_binding WHERE id=1").fetchone()
+        origin = None
         try:
-            status, stage, remote_ref = self.runner(run_id)
+            outcome = self.runner(run_id)
+            if type(outcome) is B2Origin:
+                if outcome.run_id != run_id or outcome.status not in ("saved", "no_changes"):
+                    raise Invalid("invalid_runner_result")
+                origin = outcome
+                status, stage, remote_ref = origin.status, "verify", origin.source_sha
+            else:
+                status, stage, remote_ref = outcome
             if status not in TERMINAL or stage not in {"sync", "fetch", "snapshot", "push", "verify", "interrupted"} or (remote_ref is not None and not re.fullmatch(r"[a-f0-9]{40}", remote_ref)):
                 raise Invalid("invalid_runner_result")
         except Exception:
+            origin = None
             status, stage, remote_ref = "unconfirmed", "interrupted", None
+        recorded = False
         with self._lock:
             with self.db:
                 self.db.execute("UPDATE runs SET status=?,stage=?,remote_ref=?,completed=? WHERE run_id=?",
                                 (status, stage, remote_ref, self.clock(), run_id))
-                if status == "saved":
+                binding = self.db.execute("SELECT generation FROM connection_binding WHERE id=1").fetchone()
+                prior_write = self.db.execute("SELECT verified FROM connection_write WHERE id=1").fetchone()[0]
+                if status == "saved" and binding == original_binding:
                     self.db.execute("UPDATE connection_write SET verified=1 WHERE id=1")
+                if (origin is not None and binding == original_binding == (origin.generation,)
+                        and self.db.execute("SELECT verified FROM connection_write WHERE id=1").fetchone() == (1,)):
+                    # No callback/effect here: this row IS the durable handoff.
+                    # A crash before commit exposes neither a terminal success nor its origin.
+                    try:
+                        record_origin(self.db, origin)
+                        recorded = True
+                    except (OriginUnavailable, sqlite3.Error):
+                        # If the producer cannot safely commit this pair, do
+                        # not leave a running job or endorse a conflicting row.
+                        self.db.execute("UPDATE runs SET status='unconfirmed',stage='verify',remote_ref=NULL "
+                                        "WHERE run_id=?", (run_id,))
+                        self.db.execute("UPDATE connection_write SET verified=? WHERE id=1", (prior_write,))
+            if recorded and self.origin_sink is not None:
+                # Outside the DB transaction so the receiver can reread it,
+                # still under the admission lock so another run cannot become
+                # latest before the handoff. This sink does local I/O only.
+                try:
+                    self.origin_sink(run_id)
+                except Exception:
+                    pass  # explicit same-ID recovery, never retry the snapshot
 
     def tick(self) -> bool:
         with self._lock:

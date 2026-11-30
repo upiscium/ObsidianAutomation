@@ -136,6 +136,31 @@ def test_fixture_opt_in_refuses_before_any_action(fixture) -> None:
     assert git(fixture["core_git"], "rev-parse", "main") == fixture["core_sha"]
 
 
+@pytest.mark.parametrize("repo_id,endpoint", [
+    (1, None), (None, "a" * 64), (0, "a" * 64),
+    (1, "A" * 64), (1, "a" * 63),
+])
+def test_invalid_origin_pins_refuse_before_state_or_send(
+    fixture, repo_id, endpoint, monkeypatch,
+) -> None:
+    cfg = fixture["config"]
+    sends = []
+    original = preview._git
+
+    def record(args, *, env, cwd, **kwargs):
+        if args[0] == "push":
+            sends.append(args)
+        return original(args, env=env, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(preview, "_git", record)
+    with pytest.raises(delivery.DeliveryError, match="invalid_origin_pins"):
+        delivery.deliver_disposable_fixture(dataclasses.replace(
+            cfg, origin_repo_id=repo_id, origin_endpoint_sha256=endpoint,
+        ))
+    assert not sends
+    assert not cfg.preview.state_dir.exists()
+
+
 def test_real_https_destination_cannot_be_pushed_even_when_enabled(fixture) -> None:
     cfg = fixture["config"]
     changed = dataclasses.replace(
@@ -221,6 +246,34 @@ def test_repeat_run_is_idempotent_no_second_push(fixture) -> None:
     assert git(fixture["core_git"], "rev-parse", "main") == first.candidate_sha
     assert git(fixture["core_git"], "rev-list", "--count",
                f"{fixture['core_sha']}..main") == "1"
+
+
+def test_v1_delivery_cannot_be_upgraded_by_adding_origin_pins(
+    fixture, monkeypatch,
+) -> None:
+    cfg = fixture["config"]
+    # A legacy producer can have a *valid-format* generation without having
+    # emitted per-run origin evidence. Reach that refusal, not pin syntax.
+    generation = "e"*64
+    with sqlite3.connect(cfg.b2_state/"snapshot.sqlite3") as db:
+        db.execute("UPDATE connection_binding SET generation=? WHERE id=1",(generation,))
+    cfg = dataclasses.replace(cfg, b2_connection_generation=generation)
+    assert delivery.deliver_disposable_fixture(cfg).status == "published_verified"
+    sends = []
+    original = preview._git
+
+    def record(args, *, env, cwd, **kwargs):
+        if args[0] == "push":
+            sends.append(tuple(args))
+        return original(args, env=env, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(preview, "_git", record)
+    upgraded = dataclasses.replace(
+        cfg, origin_repo_id=1, origin_endpoint_sha256="a" * 64,
+    )
+    with pytest.raises(delivery.DeliveryError, match="b2_origin_unavailable"):
+        delivery.deliver_disposable_fixture(upgraded)
+    assert not sends
 
 
 def test_no_change_snapshot_never_emits_core_push(fixture) -> None:
