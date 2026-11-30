@@ -28,6 +28,7 @@ from .admin_operation_web import (
 )
 from .admin_status import aggregate_status
 from .admin_ai_status import load_ai_health
+from .core_audit_observation import project_core_audit
 
 HTML = """<!doctype html>
 <html lang="ja">
@@ -168,7 +169,7 @@ function line(name, value) {
   row.append(label, content);
   return row;
 }
-function card(service) {
+function card(service, coreAudit) {
   const box = document.createElement("article");
   box.className = "card";
   const top = document.createElement("div");
@@ -184,7 +185,114 @@ function card(service) {
   name.className = "small";
   name.textContent = service.id;
   box.append(top, name, line("定期実行", service.schedule), line("直近の実行", service.latest_execution));
+  if (service.id === "core-promotion") renderCore(box, coreAudit);
   return box;
+}
+const coreLabels = {
+  fresh:"15分以内", stale:"期限切れ", unavailable:"未取得", invalid:"無効",
+  matched_when_read:"読み取り時に一致", live_drift:"差異あり",
+  intentional_drift:"意図した編集あり（未収束）", unknown:"未確認"
+};
+function renderCore(box, p) {
+  const row = (name, value) => {
+    const item = document.createElement("div");
+    item.className = "small";
+    item.textContent = name + ": " + value;
+    box.append(item);
+  };
+  const freshness = p && Object.hasOwn(coreLabels, p.freshness) ? coreLabels[p.freshness] : coreLabels.unavailable;
+  const result = p && Object.hasOwn(coreLabels, p.result) ? coreLabels[p.result] : coreLabels.unknown;
+  row("管理対象の最終監査", result + "（" + freshness + "）");
+  if (p && p.freshness === "fresh") {
+    row("Core リビジョン", p.observed_core_commit.slice(0, 12));
+    row("監査開始", p.observed_at);
+    row("差異 / 監査ファイル", p.drift_count + " / " + p.audited_files);
+  }
+  const promotion = p && p.last_verified_promotion;
+  if (promotion && p.freshness === "fresh" && Object.keys(promotion).length === 8
+      && promotion.scope === "ordered_core_changes"
+      && ["verified_after_dispatch", "verified_noop"].includes(promotion.result)
+      && typeof promotion.base_commit === "string" && /^[0-9a-f]{40}$/.test(promotion.base_commit)
+      && typeof promotion.head_commit === "string" && /^[0-9a-f]{40}$/.test(promotion.head_commit)
+      && promotion.base_commit !== promotion.head_commit && typeof promotion.verified_at === "string"
+      && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(promotion.verified_at)
+      && ["applied", "recovered", "already_applied"].every(
+        key => Number.isSafeInteger(promotion[key]) && promotion[key] >= 0
+      ) && promotion.applied + promotion.recovered + promotion.already_applied <= 4096
+      && promotion.applied + promotion.recovered + promotion.already_applied > 0
+      && (promotion.result === "verified_noop") === (promotion.applied + promotion.recovered === 0)) {
+    row("最後に検証できた反映", promotion.result === "verified_noop"
+      ? "既に予定状態に一致（書込なし、現在状態の証明ではありません）"
+      : "送信後に予定状態を確認（現在状態の証明ではありません）");
+    row("基準 / 反映リビジョン", promotion.base_commit.slice(0, 12) + " / " + promotion.head_commit.slice(0, 12));
+    row("検証日時", promotion.verified_at);
+    row("成功応答後に確認 / 不明応答後に一致 / 既に一致",
+        promotion.applied + " / " + promotion.recovered + " / " + promotion.already_applied);
+  } else {
+    row("最後に検証できた反映", "未確認（systemd の正常終了とは別）");
+  }
+  const conflict = p && p.last_promotion_conflict;
+  if (conflict && p.freshness === "fresh"
+      && Object.keys(conflict).length === 6
+      && conflict.scope === "ordered_core_changes"
+      && conflict.result === "conflict"
+      && conflict.reason === "conditional_put_412_readback_mismatch"
+      && typeof conflict.base_commit === "string" && /^[0-9a-f]{40}$/.test(conflict.base_commit)
+      && typeof conflict.head_commit === "string" && /^[0-9a-f]{40}$/.test(conflict.head_commit)
+      && conflict.base_commit !== conflict.head_commit
+      && typeof conflict.observed_at === "string"
+       && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$/.test(conflict.observed_at)) {
+    row("最後に観測した反映競合",
+      "条件付き PUT が HTTP 412、直後の読戻しは予定状態と不一致（現在状態の証明ではありません）");
+    row("競合した基準 / 対象リビジョン",
+      conflict.base_commit.slice(0, 12) + " / " + conflict.head_commit.slice(0, 12));
+    row("競合観測日時", conflict.observed_at);
+  }
+  const mismatch = p && p.last_policy_mismatch;
+  const validMismatch = mismatch && Object.keys(mismatch).length === 7
+      && mismatch.scope === "local_core_policy_check"
+      && mismatch.result === "stopped_before_live_io"
+      && mismatch.reason === "checkpoint_policy_sha256_mismatch"
+      && typeof mismatch.checkpoint_commit === "string"
+      && /^[0-9a-f]{40}$/.test(mismatch.checkpoint_commit)
+      && typeof mismatch.source_commit === "string"
+      && /^[0-9a-f]{40}$/.test(mismatch.source_commit)
+      && typeof mismatch.observed_at === "string"
+      && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$/.test(mismatch.observed_at)
+      && ["fresh", "stale"].includes(mismatch.freshness);
+  row("最後に観測したポリシー不一致", validMismatch
+    ? "チェックポイントに記録されたポリシーと実行時設定のハッシュが不一致。その実行では Live 読み書き前に停止（現在も停止中かは未確認）"
+    : "未確認（不一致がなかったことを示しません）");
+  if (validMismatch) {
+    row("チェックポイント / 確認したCore",
+      mismatch.checkpoint_commit.slice(0, 12) + " / " + mismatch.source_commit.slice(0, 12));
+    row("ポリシー停止の観測日時",
+      mismatch.observed_at + "（" + (mismatch.freshness === "fresh" ? "新しい観測" : "古い観測") + "）");
+  }
+  const check = p && p.last_checkpoint_check;
+  const relations = ["same_revision", "pending_descendant", "base_not_in_fetched_history", "unverified"];
+  const validCheck = check && Object.keys(check).length === 6
+      && check.scope === "local_core_history_check" && relations.includes(check.relation)
+      && typeof check.observed_at === "string"
+      && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$/.test(check.observed_at)
+      && typeof check.checkpoint_commit === "string" && /^[0-9a-f]{40}$/.test(check.checkpoint_commit)
+      && typeof check.source_commit === "string" && /^[0-9a-f]{40}$/.test(check.source_commit)
+      && ["fresh", "stale"].includes(check.freshness)
+      && ((check.relation === "same_revision") === (check.checkpoint_commit === check.source_commit));
+  if (!validCheck) {
+    row("チェックポイント履歴照合（観測時）", "未確認");
+  } else {
+    const relationText = {
+      same_revision: "同じリビジョン（この照合は Live の一致を証明しません）",
+      pending_descendant: "通常の反映待ち（基点は先端の祖先。反映結果とは別）",
+      base_not_in_fetched_history: "取得したCore履歴に基点なし・反映停止",
+      unverified: "履歴を確認できず（基点の不在は断定できません）"
+    }[check.relation];
+    row("チェックポイント履歴照合（観測時）",
+        relationText + "（" + (check.freshness === "fresh" ? "新しい観測" : "古い観測") + "）");
+    row("照合した基点 / 取得した先端", check.checkpoint_commit.slice(0,12) + " / " + check.source_commit.slice(0,12));
+    row("履歴照合の観測日時", check.observed_at);
+  }
 }
 function renderAi(p) {
   if (!p || !["fresh","stale","unavailable","invalid"].includes(p.freshness)) {
@@ -284,7 +392,7 @@ async function refresh() {
     const data = await response.json();
     if (data.version !== 1 || !Array.isArray(data.services)) throw Error("schema");
     renderAi(data.ai_pipeline);
-    $("services").replaceChildren(...data.services.map(card));
+    $("services").replaceChildren(...data.services.map(service => card(service, data.core_promotion)));
     const selectable = data.services.filter(s =>
       ["ai-vault-pull","pre-review","github-sync","github-daily","core-promotion"].includes(s.id));
     $("preview-service").replaceChildren(...selectable.map(s => {
@@ -570,9 +678,19 @@ class _StatusSingleFlight:
     read NEVER serves a former healthy/stale observation.
     """
 
-    def __init__(self, observer: Observer, ai_observer: AIObserver):
+    def __init__(self, observer: Observer, ai_observer: AIObserver,
+                 core_observer: Callable[[], object] = lambda: None,
+                 core_ordered_observer: Callable[[], object] = lambda: None,
+                 core_conflict_observer: Callable[[], object] = lambda: None,
+                  core_policy_observer: Callable[[], object] = lambda: None,
+                  core_history_observer: Callable[[], object] = lambda: None):
         self.observer = observer
         self.ai_observer = ai_observer
+        self.core_observer = core_observer
+        self.core_ordered_observer = core_ordered_observer
+        self.core_conflict_observer = core_conflict_observer
+        self.core_policy_observer = core_policy_observer
+        self.core_history_observer = core_history_observer
         self._lock = threading.Lock()
         self._active = False
         self._cache: bytes | None = None
@@ -589,10 +707,38 @@ class _StatusSingleFlight:
         try:
             services = self.observer()
             ai_pipeline = self.ai_observer()
+            try:
+                evidence = self.core_observer()
+            except Exception:
+                evidence = None
+            try:
+                ordered = self.core_ordered_observer()
+            except Exception:
+                ordered = None
+            try:
+                conflict = self.core_conflict_observer()
+            except Exception:
+                conflict = None
+            try:
+                policy_mismatch = self.core_policy_observer()
+            except Exception:
+                policy_mismatch = None
+            try:
+                checkpoint_history = self.core_history_observer()
+            except Exception:
+                checkpoint_history = None
+            # Projection accepts only its exact in-process observation type;
+            # raw dictionaries from an observer are never serialized.
+            core_promotion = project_core_audit(
+                evidence, ordered=ordered, conflict=conflict,
+                policy_mismatch=policy_mismatch,
+                checkpoint_history=checkpoint_history,
+            )
             payload = json.dumps({
                 "version": 1, "authority": "observation_only",
                 "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "services": services, "ai_pipeline": ai_pipeline,
+                "core_promotion": core_promotion,
                 "actions": {"start": False, "stop": False, "trigger": False},
             }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         except Exception:
@@ -961,13 +1107,21 @@ def make_server(
     preview_observer: Callable[[dict[str, object]], dict[str, object]] = lambda _: unavailable_preview(),
     operator: OperatorHTTPClient | None = None,
     operator_ui_enabled: bool = False,
+    core_observer: Callable[[], object] = lambda: None,
+    core_ordered_observer: Callable[[], object] = lambda: None,
+    core_conflict_observer: Callable[[], object] = lambda: None,
+    core_policy_observer: Callable[[], object] = lambda: None,
+    core_history_observer: Callable[[], object] = lambda: None,
 ) -> ThreadingHTTPServer:
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
     server = BoundedDashboardServer(("127.0.0.1", port), Handler)
     server.observer = observer
     server.ai_observer = ai_observer
-    server.status_singleflight = _StatusSingleFlight(observer, ai_observer)
+    server.status_singleflight = _StatusSingleFlight(
+        observer, ai_observer, core_observer, core_ordered_observer,
+        core_conflict_observer, core_policy_observer, core_history_observer,
+    )
     server.capabilities_observer = capabilities_observer
     server.capabilities_singleflight = _CapabilitiesSingleFlight(capabilities_observer)
     server.preview_observer = preview_observer
@@ -982,13 +1136,24 @@ def make_server(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from .core_audit_status_file import (
+        read_last_audit, read_last_conflict, read_last_ordered,
+        read_last_policy_mismatch,
+        read_checkpoint_history,
+    )
     parser = argparse.ArgumentParser(description="Experimental no-effect localhost Dashboard")
     parser.add_argument("--port", type=int, default=8370)
+    parser.add_argument("--core-audit-status", action="store_true",
+                        help="Read only the dedicated promoter's fixed last-audit projection.")
+    parser.add_argument("--core-ordered-status", action="store_true",
+                        help="Read only the fixed ordered-change history projection (requires --core-audit-status).")
     parser.add_argument(
         "--operator-ui", action="store_true",
         help="Allow confirmed operations on a network-restricted loopback console.",
     )
     args = parser.parse_args(argv)
+    if args.core_ordered_status and not args.core_audit_status:
+        parser.error("--core-ordered-status requires --core-audit-status")
     operator = OperatorHTTPClient()
     with make_server(
         port=args.port,
@@ -998,6 +1163,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         operator=operator,
         operator_ui_enabled=args.operator_ui,
+        core_observer=read_last_audit if args.core_audit_status else lambda: None,
+        core_ordered_observer=read_last_ordered if args.core_ordered_status else lambda: None,
+        core_conflict_observer=read_last_conflict if args.core_ordered_status else lambda: None,
+        core_policy_observer=read_last_policy_mismatch if args.core_ordered_status else lambda: None,
+        core_history_observer=read_checkpoint_history if args.core_ordered_status else lambda: None,
     ) as server:
         server.serve_forever(poll_interval=0.25)
     return 0

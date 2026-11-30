@@ -31,6 +31,7 @@ class DAV:
         self.requests = []
         self.before_put = None
         self.fail_put = None
+        self.complete_get = True
 
     def __call__(self, **kwargs):
         path = unquote(urlsplit(kwargs["target_url"]).path).removeprefix("/dav/Vault/")
@@ -40,7 +41,7 @@ class DAV:
         if method == "GET":
             if path not in self.files:
                 return HTTPResponse(404, b"", None)
-            return HTTPResponse(200, self.files[path], self.etags[path])
+            return HTTPResponse(200, self.files[path], self.etags[path], complete_get=self.complete_get)
         assert method == "PUT", "Reconciliation must never DELETE or MOVE"
         if self.before_put:
             self.before_put(path)
@@ -345,7 +346,8 @@ def test_immutable_plan_storage_and_symlink_refusal(setup):
     assert victim.read_bytes() == b"keep"
 
 
-def test_production_unchanged_core_detects_live_drift_without_checkpoint_advance(setup):
+@pytest.fixture
+def configured_cycle(setup):
     common, head, dav, tmp = setup
     remote = tmp / "core.git"
     subprocess.run(["git", "clone", "--bare", str(common["core_repository"]), str(remote)], check=True, capture_output=True)
@@ -358,8 +360,14 @@ def test_production_unchanged_core_detects_live_drift_without_checkpoint_advance
     password = tmp / "password"
     password.write_text(SECRET + "\n")
     kwargs = dict(state_root=state, config_path=common["config_path"],
-                  base_url=common["base_url"], username=common["username"], password_file=password,
-                  repository_url=str(remote), git_runner=git_runner, http_transport=dav)
+                   base_url=common["base_url"], username=common["username"], password_file=password,
+                   repository_url=str(remote), git_runner=git_runner, http_transport=dav)
+    return kwargs, common, head, dav, checkpoint
+
+
+def test_production_unchanged_core_detects_live_drift_without_checkpoint_advance(configured_cycle):
+    kwargs, common, head, dav, checkpoint = configured_cycle
+    state = kwargs["state_root"]
     before = checkpoint.read_bytes()
     result = managed.run_promotion_cycle(**kwargs)
     assert result.result == "up_to_date"

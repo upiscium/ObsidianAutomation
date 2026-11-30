@@ -11,7 +11,7 @@ from obsidian_automation.admin_dashboard import Handler, JS, make_server
 
 
 @contextmanager
-def serving(observer, ai_observer=None):
+def serving(observer, ai_observer=None, *, core_observer=lambda: None):
     if ai_observer is None:
         ai_observer = lambda: {
             "freshness": "unavailable", "health": "unknown",
@@ -20,7 +20,7 @@ def serving(observer, ai_observer=None):
             "deterministic_rejections": None, "backpressure": None,
             "review_reminder_due": None,
         }
-    server = make_server(port=0, observer=observer, ai_observer=ai_observer)
+    server = make_server(port=0, observer=observer, ai_observer=ai_observer, core_observer=core_observer)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     try:
@@ -70,6 +70,8 @@ def test_is_bound_to_loopback_and_json_observation_only() -> None:
         assert len(value["services"]) == 1
         assert value["services"][0]["health"] == "observed_success"
         assert value["ai_pipeline"]["freshness"] == "unavailable"
+        assert value["core_promotion"]["freshness"] == "unavailable"
+        assert value["core_promotion"]["result"] == "unknown"
         assert "default-src 'none'" in headers["Content-Security-Policy"]
         assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
         assert headers["Cache-Control"] == "no-store"
@@ -87,6 +89,9 @@ def test_browsable_document_and_external_assets() -> None:
         assert js[0] == 200 and js[1]["Content-Type"].startswith("text/javascript")
         assert b"innerHTML" not in js[2]  # use textContent for untrusted data
         assert "textContent" in JS
+        assert "systemd の正常終了とは別" in JS
+        assert "管理対象の最終監査" in JS
+        assert 'method:"POST"' not in JS.split("function renderCore", 1)[1].split("function renderAi", 1)[0]
         assert response(server, path="/../../../etc/passwd")[0] == 404
 
 
@@ -166,6 +171,22 @@ def test_ai_projection_loader_failure_is_redacted() -> None:
         assert status == 503
         assert json.loads(raw) == {"error": "status_unavailable"}
         assert b"secret-token" not in raw
+
+
+@pytest.mark.parametrize("core_observer,freshness", [
+    (lambda: {"secret": "CANARY_PRIVATE"}, "invalid"),
+    (lambda: (_ for _ in ()).throw(RuntimeError("CANARY_EXCEPTION")), "unavailable"),
+])
+def test_core_observer_untrusted_data_does_not_poison_status(core_observer, freshness) -> None:
+    with serving(fixture_observer, core_observer=core_observer) as server:
+        status, _, raw = response(server)
+        data = json.loads(raw)
+        assert status == 200
+        assert data["services"][0]["health"] == "observed_success"
+        assert data["ai_pipeline"]["freshness"] == "unavailable"
+        assert data["core_promotion"]["freshness"] == freshness
+        assert data["core_promotion"]["result"] == "unknown"
+        assert b"CANARY" not in raw
 
 
 def test_head_no_response_body() -> None:

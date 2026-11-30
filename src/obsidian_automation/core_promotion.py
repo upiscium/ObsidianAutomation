@@ -19,6 +19,7 @@ from .artifact_lifecycle import (
     sha256_bytes,
 )
 from .public_export import ExportConfig, ExportError, _matches_any, load_config
+from .core_checkpoint_history import history_git
 
 
 PROMOTION_PLAN_VERSION = 1
@@ -34,6 +35,18 @@ _ALLOWED_DISPOSITIONS = {"apply", "already_applied", "conflict"}
 
 class PromotionError(RuntimeError):
     """Raised when a Core-to-Vault promotion cannot be proven safe."""
+
+
+class HistoryCheckFailed(PromotionError):
+    """The required Git comparison did not establish ancestry. Not by itself proof of absence."""
+
+
+class BaseLookupFailed(HistoryCheckFailed):
+    """Git did not resolve the plan base to a commit."""
+
+
+class NotAncestor(HistoryCheckFailed):
+    """Git specifically returned false for is-ancestor (including possibly a shallow boundary)."""
 
 
 @dataclass(frozen=True)
@@ -162,28 +175,32 @@ def _repository_root(repository: Path) -> Path:
 def _resolve_commit(repository: Path, ref: str, *, label: str) -> str:
     if not isinstance(ref, str) or not ref or ref != ref.strip():
         raise PromotionError(f"{label} must be a non-empty trimmed Git ref")
-    resolved = str(_run_git(repository, ["rev-parse", "--verify", f"{ref}^{{commit}}"], text=True)).strip()
-    if _GIT_COMMIT_RE.fullmatch(resolved) is None:
-        raise PromotionError(f"{label} did not resolve to a supported commit digest")
+    try:
+        result = history_git(repository, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"],
+                             configured_graph=True)
+    except (OSError, subprocess.TimeoutExpired):
+        raise HistoryCheckFailed(f"cannot resolve {label}") from None
+    if result.returncode == 1 and not result.stderr and label == "base_ref":
+        raise BaseLookupFailed("cannot resolve promotion base commit")
+    resolved = result.stdout.decode("ascii", "replace").strip()
+    if result.returncode != 0 or _GIT_COMMIT_RE.fullmatch(resolved) is None:
+        raise HistoryCheckFailed(f"{label} did not resolve to a supported commit digest")
     return resolved
 
 
 def _require_ancestor(repository: Path, base: str, head: str) -> None:
-    completed = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", base, head],
-        cwd=repository,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if completed.returncode == 0:
-        return
-    if completed.returncode == 1:
-        raise PromotionError("promotion base commit is not an ancestor of head commit")
-    raise PromotionError(
-        f"cannot verify promotion ancestry: {completed.stderr.strip()}"
-    )
+    # Both must say yes: ignoring a graft/replace is not permission to proceed
+    # when the original writer gate says no (nor can a local replacement supply
+    # ancestry that the fetched commits themselves do not have).
+    for configured in (True, False):
+        try:
+            check = history_git(repository, ["merge-base", "--is-ancestor", base, head], configured_graph=configured)
+        except (OSError, subprocess.TimeoutExpired):
+            raise HistoryCheckFailed("cannot verify promotion ancestry") from None
+        if check.returncode == 1 and not check.stderr:
+            raise NotAncestor("promotion base commit is not an ancestor of head commit")
+        if check.returncode != 0 or check.stderr:
+            raise HistoryCheckFailed("cannot verify promotion ancestry")
 
 
 def _safe_path(path: object) -> str:

@@ -12,19 +12,27 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Sequence
 
 from .artifact_lifecycle import sha256_bytes
+from .core_audit_observation import CoreAuditObservation, CoreCheckpointHistory, CorePolicyMismatch
+from .core_checkpoint_history import qualify_absence
+from .core_ordered_observation import CoreOrderedObservation
 from .core_promotion import (
     CORE_REPOSITORY,
     PROMOTION_POLICY_VERSION,
+    BaseLookupFailed,
+    HistoryCheckFailed,
+    NotAncestor,
     PromotionError,
     build_promotion_plan,
     promotion_plan_sha256,
 )
 from .core_promotion_transport import (
     HTTPTransport,
+    PromotionCheckpoint,
     PromotionTransportConflict,
     PromotionTransportError,
     execute_promotion,
@@ -44,6 +52,52 @@ class PromotionDeploymentError(RuntimeError):
     """Raised when production promotion orchestration cannot proceed safely."""
 
 
+class CheckpointPolicyMismatch(PromotionDeploymentError):
+    def __init__(self, delivery: str):
+        super().__init__("promotion checkpoint policy does not match the configured public-export policy")
+        self.delivery = delivery
+
+
+class CheckpointHistoryRefusal(PromotionDeploymentError):
+    """Planning stopped before Live I/O; delivery is separate from the refusal."""
+    def __init__(self, relation: str, delivery: str):
+        super().__init__("checkpoint ancestry not established")
+        self.relation = relation
+        self.delivery = delivery
+
+
+HistorySink = Callable[[CoreCheckpointHistory], None]
+
+
+def _report_history(sink: HistorySink | None, base: str, tip: str, relation: str):
+    if sink is None:
+        return None, "not_requested"
+    event = CoreCheckpointHistory(datetime.now(timezone.utc), base, tip, relation)
+    try:
+        sink(event)
+    except Exception:
+        # This is optional reporting, even if a parent fsync failed after rename.
+        # Never rerun a transaction or make a refusal into permission to proceed.
+        return event, "unavailable"
+    return event, "recorded"
+
+
+def _check_policy_digest(checkpoint: PromotionCheckpoint, configured_sha256: str, source_commit: str,
+                         sink: Callable[[CorePolicyMismatch], None] | None) -> None:
+    """Use the exact comparison that blocks this invocation, inside its promotion lock."""
+    if checkpoint.policy_sha256 == configured_sha256:
+        return
+    delivery = "not_requested"
+    if sink is not None:
+        try:
+            sink(CorePolicyMismatch(datetime.now(timezone.utc), checkpoint.last_observed_core_commit, source_commit))
+        except Exception:
+            delivery = "unavailable"  # e.g. fsync after rename: do not infer absence, never retry promotion
+        else:
+            delivery = "recorded"
+    raise CheckpointPolicyMismatch(delivery)
+
+
 @dataclass(frozen=True)
 class PromotionCycleResult:
     result: str
@@ -53,6 +107,12 @@ class PromotionCycleResult:
     plan_path: Path | None
     receipt_sha256: str | None
     receipt_path: Path | None
+    live_audit: CoreAuditObservation | None = None  # never inferred from result/receipt/checkpoint
+    audit_delivery: str = "not_requested"
+    ordered_observation: CoreOrderedObservation | None = None
+    ordered_delivery: str = "not_requested"
+    checkpoint_history: CoreCheckpointHistory | None = None
+    history_delivery: str = "not_requested"
 
 
 GitRunner = Callable[[Sequence[str], Path | None], str]
@@ -244,6 +304,9 @@ def run_promotion_cycle(
     repository_url: str = CORE_REPOSITORY_URL,
     git_runner: GitRunner = _run_git,
     http_transport: HTTPTransport | None = None,
+    _executor=None,
+    _policy_mismatch_sink: Callable[[CorePolicyMismatch], None] | None = None,
+    _checkpoint_history_sink: HistorySink | None = None,
 ) -> PromotionCycleResult:
     if repository_url != CORE_REPOSITORY_URL and git_runner is _run_git:
         raise PromotionDeploymentError("production Core repository URL is fixed to upiscium/ObsidianCore")
@@ -265,12 +328,14 @@ def run_promotion_cycle(
         if checkpoint.source_repository != CORE_REPOSITORY:
             raise PromotionDeploymentError("promotion checkpoint source repository mismatch")
         policy_sha = _policy_sha256(config_path)
-        if checkpoint.policy_version != PROMOTION_POLICY_VERSION or checkpoint.policy_sha256 != policy_sha:
+        if checkpoint.policy_version != PROMOTION_POLICY_VERSION:
             raise PromotionDeploymentError(
                 "promotion checkpoint policy does not match the configured public-export policy"
             )
+        _check_policy_digest(checkpoint, policy_sha, head, _policy_mismatch_sink)
         base = checkpoint.last_observed_core_commit
         if base == head:
+            history, delivery = _report_history(_checkpoint_history_sink, base, head, "same_revision")
             return PromotionCycleResult(
                 result="up_to_date",
                 base_commit=base,
@@ -279,6 +344,8 @@ def run_promotion_cycle(
                 plan_path=None,
                 receipt_sha256=None,
                 receipt_path=None,
+                checkpoint_history=history,
+                history_delivery=delivery,
             )
 
         try:
@@ -288,12 +355,30 @@ def run_promotion_cycle(
                 head_ref=head,
                 config_path=config_path,
             )
+            if (plan.base_commit, plan.head_commit) != (base, head):
+                raise HistoryCheckFailed("plan revisions differ from the checked checkpoint and fetched source")
+        except HistoryCheckFailed as exc:
+            if _checkpoint_history_sink is None:
+                raise PromotionDeploymentError(str(exc)) from exc
+            # A failed lookup, a shallow boundary, and an operational Git error
+            # are not interchangeable with proven absence. The bounded walk is
+            # diagnostic only: the writer has ALREADY refused the transaction.
+            relation = "unverified"
+            if isinstance(exc, (NotAncestor, BaseLookupFailed)) and qualify_absence(
+                    core, base, head, base_lookup_failed=isinstance(exc, BaseLookupFailed)):
+                relation = "base_not_in_fetched_history"
+            _, delivery = _report_history(_checkpoint_history_sink, base, head, relation)
+            raise CheckpointHistoryRefusal(relation, delivery) from exc
         except PromotionError as exc:
             raise PromotionDeploymentError(str(exc)) from exc
+        # Only a fully planned, forward pair qualifies. Not a receipt or current
+        # queue length: its effect may succeed, fail, or already match later.
+        history, delivery = _report_history(_checkpoint_history_sink, base, head, "pending_descendant")
         plan_sha, plan_path = _store_plan(plans, plan)
         try:
             password = _read_password(password_file)
-            receipt_sha, receipt_path, _receipt, advanced = execute_promotion(
+            execute = execute_promotion if _executor is None else _executor
+            receipt_sha, receipt_path, _receipt, advanced = execute(
                 plan=plan,
                 core_repository=core,
                 config_path=config_path,
@@ -317,6 +402,8 @@ def run_promotion_cycle(
             plan_path=plan_path,
             receipt_sha256=receipt_sha,
             receipt_path=receipt_path,
+            checkpoint_history=history,
+            history_delivery=delivery,
         )
 
 

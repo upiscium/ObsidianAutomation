@@ -16,6 +16,7 @@ from .core_promotion import (
     verify_plan_against_core,
 )
 from .core_promotion_transport import (
+    ConditionalPutReadbackConflict,
     HTTPTransport,
     MAX_MUTATION_RESPONSE_BYTES,
     MAX_REMOTE_RESPONSE_BYTES,
@@ -316,9 +317,12 @@ def _perform_appearance_mutation(
         return "recovered" if network_ambiguous or not (response_status and 200 <= response_status < 300) else "applied"
 
     if response_status == 412:
-        raise PromotionTransportConflict(
-            f"remote {change.path} changed after semantic preflight; conditional update rejected"
-        )
+        message = f"remote {change.path} changed after semantic preflight; conditional update rejected"
+        # The managed comparison above, not the digest of the whole private
+        # Appearance file, determines whether the desired state was reached.
+        if remote.status_code == 200:
+            raise ConditionalPutReadbackConflict(message, change, remote)
+        raise PromotionTransportConflict(message)
     if network_ambiguous or response_status is None or not 200 <= response_status < 300:
         base_value, _ = _appearance_context(plan, change, core_repository)
         if observed_bytes is not None:

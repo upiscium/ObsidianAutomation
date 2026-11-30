@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from obsidian_automation import managed_promotion_deployment, promotion_deployment
 from obsidian_automation.managed_promotion_transport import execute_managed_promotion
 
@@ -18,34 +20,21 @@ def test_production_console_entrypoint_uses_managed_deployment_wrapper() -> None
     )
 
 
-def test_managed_deployment_wrapper_scopes_and_restores_transport_override() -> None:
+@pytest.mark.parametrize("fails", [False, True])
+def test_managed_wrapper_does_not_replace_another_invocations_executor(monkeypatch, fails) -> None:
     original = promotion_deployment.execute_promotion
     observed = []
-
-    def probe(value: str) -> str:
-        observed.append(promotion_deployment.execute_promotion)
-        return value
-
-    assert managed_promotion_deployment._with_managed_transport(probe, "ok") == "ok"
-    assert observed == [execute_managed_promotion]
-    assert promotion_deployment.execute_promotion is original
-
-
-def test_managed_deployment_wrapper_restores_transport_after_failure() -> None:
-    original = promotion_deployment.execute_promotion
-
-    class Expected(Exception):
-        pass
-
-    def fail() -> None:
-        assert promotion_deployment.execute_promotion is execute_managed_promotion
-        raise Expected
-
-    try:
-        managed_promotion_deployment._with_managed_transport(fail)
-    except Expected:
-        pass
+    def probe(**kw):
+        observed.append(kw["_executor"])
+        assert promotion_deployment.execute_promotion is original  # even while a managed call is active
+        if fails:
+            raise promotion_deployment.PromotionDeploymentError("fixture")
+        return promotion_deployment.PromotionCycleResult("promoted","a"*40,"b"*40,None,None,None,None)
+    monkeypatch.setattr(promotion_deployment, "run_promotion_cycle", probe)
+    if fails:
+        with pytest.raises(promotion_deployment.PromotionDeploymentError):
+            managed_promotion_deployment.run_promotion_cycle()
     else:
-        raise AssertionError("probe must raise")
-
+        assert managed_promotion_deployment.run_promotion_cycle().result == "promoted"
+    assert observed == [execute_managed_promotion]
     assert promotion_deployment.execute_promotion is original

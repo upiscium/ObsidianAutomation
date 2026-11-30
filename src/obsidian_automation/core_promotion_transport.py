@@ -47,6 +47,17 @@ class PromotionTransportError(RuntimeError):
 class PromotionTransportConflict(PromotionTransportError):
     """Raised when current remote state diverges from both Core base and head."""
 
+    conflict_delivery = "not_requested"  # managed CLI metadata; never authority to retry a PUT
+
+
+class ConditionalPutReadbackConflict(PromotionTransportConflict):
+    """Private correlation with the comparison that actually failed, not a public receipt."""
+
+    def __init__(self, message: str, change: PromotionChange, readback: RemoteState):
+        super().__init__(message)
+        self.change = change
+        self.readback = readback
+
 
 class PromotionTransportNetworkError(PromotionTransportError):
     """Raised when a WebDAV request has an ambiguous transport outcome."""
@@ -57,6 +68,9 @@ class HTTPResponse:
     status: int
     body: bytes
     etag: str | None
+    # Opt-in evidence for #317: the producer saw an unambiguous, complete
+    # representation. Older injected transports establish no such fact.
+    complete_get: bool = False
 
 
 @dataclass(frozen=True)
@@ -191,6 +205,14 @@ def _real_http_request(
         response = conn.getresponse()
         raw = response.read(response_limit + 1)
         status = response.status
+        complete_get = False
+        if method == "GET" and status == 200:
+            size = response.getheader("Content-Length")
+            if size is not None and (not re.fullmatch(r"[0-9]{1,10}", size) or int(size) != len(raw)):
+                raise PromotionTransportNetworkError("incomplete WebDAV GET")
+            complete_get = (size is not None and response.getheader("Transfer-Encoding") is None
+                            and response.getheader("Content-Range") is None
+                            and response.getheader("Content-Encoding") in (None, "identity"))
         etag = response.getheader("ETag") or response.getheader("OC-ETag")
     except OSError as exc:
         raise PromotionTransportNetworkError(
@@ -202,7 +224,7 @@ def _real_http_request(
         raise PromotionTransportError(
             f"WebDAV {method} response exceeds {response_limit} bytes"
         )
-    return HTTPResponse(status=status, body=raw, etag=etag)
+    return HTTPResponse(status=status, body=raw, etag=etag, complete_get=complete_get)
 
 
 def _observe_remote(
@@ -426,9 +448,10 @@ def _perform_mutation(
             if status is not None:
                 detail += f" after HTTP {status}"
             raise PromotionTransportNetworkError(f"ambiguous {change.action} for {change.path}: {detail}")
-        raise PromotionTransportConflict(
-            f"remote {change.path} diverged after ambiguous {change.action} outcome"
-        )
+        message = f"remote {change.path} diverged after ambiguous {change.action} outcome"
+        if method == "PUT" and status == 412 and remote.status_code == 200:
+            raise ConditionalPutReadbackConflict(message, change, remote)
+        raise PromotionTransportConflict(message)
 
     raise PromotionTransportConflict(
         f"remote exact-byte verification failed after successful {change.action}: {change.path}"
