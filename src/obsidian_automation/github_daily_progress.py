@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 from dataclasses import dataclass
@@ -977,6 +978,7 @@ def _observe_daily(
             body=None,
             timeout=timeout,
             response_limit=MAX_DAILY_BYTES,
+            **({"require_complete_get": True} if transport is None else {}),
         )
     except PromotionTransportNetworkError as exc:
         raise DailyProgressError(
@@ -1042,6 +1044,7 @@ def apply_projection(
     timeout: float = 30.0,
     transport: HTTPTransport | None = None,
     expected_after_content_sha256: str | None = None,
+    before_put: Callable[[str, str], None] | None = None,
 ) -> DailyProgressTransportResult:
     # A prior immutable receipt fixes exact desired full-note bytes. Validate
     # this bound before any remote observation or possible Writer mutation.
@@ -1072,7 +1075,7 @@ def apply_projection(
         # permit observation only; never issue a new PUT to rewrite a Daily
         # that has changed since the first committed receipt.
         raise DailyProgressConflict(
-            "remote Daily bytes differ from immutable transport receipt",
+            "remote Daily bytes differ from immutable transport receipt or PUT intent; manual reconciliation required",
             reason_code="transport_receipt_remote_drift",
         )
     disposition, desired = prepare_daily_update(
@@ -1096,6 +1099,8 @@ def apply_projection(
             before=before.content,
             after=before.content,
         )
+    if expected_after_content_sha256 is not None:
+        raise DailyProgressConflict("transport replay is observation only")
 
     etag = _strong_etag(before.etag)
     if etag is None:
@@ -1112,6 +1117,10 @@ def apply_projection(
         raise DailyProgressError(str(exc)) from exc
 
     request = transport or _real_http_request
+    if before_put is not None:
+        # Record possible dispatch BEFORE the first and only conditional PUT.
+        # A crash here can leave an unsent intent; a restart must not guess.
+        before_put(sha256_bytes(before.content), sha256_bytes(desired))
     ambiguous = False
     response_status: int | None = None
     try:
@@ -1193,7 +1202,7 @@ def parse_transport_result(data: bytes) -> DailyProgressTransportResult:
         raise DailyProgressError("transport result is not bounded receipt metadata")
     try:
         value = _decode_json_object(data, label="Daily Progress transport result")
-    except ArtifactLifecycleError as exc:
+    except (ArtifactLifecycleError, ValueError, RecursionError) as exc:
         raise DailyProgressError("transport result is not valid JSON") from exc
 
     required = {
@@ -1216,6 +1225,10 @@ def parse_transport_result(data: bytes) -> DailyProgressTransportResult:
         "before_content_sha256", "after_content_sha256",
     ):
         _require_sha(value[name], label=f"transport {name}")
+    if (value["outcome"] == "already_desired") != (
+        value["before_content_sha256"] == value["after_content_sha256"]
+    ):
+        raise DailyProgressError("transport receipt outcome contradicts observed content hashes")
     try:
         if (
             not isinstance(value["date"], str)
@@ -1300,6 +1313,88 @@ def preflight_transport_result(
         if getattr(receipt, name) != wanted:
             raise DailyProgressConflict("existing transport result projection binding mismatch")
     return receipt
+
+
+@dataclass(frozen=True)
+class TransportReplayGuard:
+    expected_after: str | None
+    before_put: Callable[[str, str], None]
+
+
+def _put_intent_path(result_path: Path) -> Path:
+    return result_path.with_name(result_path.name + ".intent.json")
+
+
+def _put_intent_bytes(projection_sha: str, scope: str, before: str, after: str, attempt: str) -> bytes:
+    return _canonical_json_bytes({
+        "record_version": 1, "stage": "github_daily_progress_put_intent", "attempt_id": attempt,
+        "projection_sha256": projection_sha, "target_scope_sha256": scope,
+        "before_content_sha256": before, "after_content_sha256": after,
+    })
+
+
+def check_put_intent(result_path: Path, projection_sha: str, receipt: DailyProgressTransportResult | None,
+                     *, expected_scope: str | None = None, reaffirm: bool = False) -> str | None:
+    """If present, require internally consistent pre-dispatch evidence. Never proof of success."""
+    path = _put_intent_path(result_path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None  # v1 receipts predate this fence; no-op runs need no PUT intent
+    except OSError as exc:
+        raise DailyProgressError("Daily PUT intent cannot be inspected") from exc
+    try:
+        raw = _read_bounded_receipt(path, max_bytes=2048)
+        obj = _decode_json_object(raw, label="Daily PUT intent")
+        before = _require_sha(obj.get("before_content_sha256"), label="intent before hash")
+        after = _require_sha(obj.get("after_content_sha256"), label="intent after hash")
+        scope = _require_sha(obj.get("target_scope_sha256"), label="intent target scope")
+        attempt = obj.get("attempt_id")
+        if (not isinstance(attempt, str) or not re.fullmatch(r"[a-f0-9]{32}", attempt)
+                or before == after or raw != _put_intent_bytes(projection_sha, scope, before, after, attempt)
+                or (expected_scope is not None and scope != expected_scope)
+                or (receipt is not None and (receipt.after_content_sha256 != after or (
+                    receipt.outcome != "already_desired" and receipt.before_content_sha256 != before)))):
+            raise DailyProgressConflict("Daily PUT intent binding mismatch; manual reconciliation required")
+        if reaffirm:
+            # The name could be visible after a failed parent fsync. Under
+            # the Writer lock, attest its exact bytes/directory before DAV.
+            _store_immutable(path, raw)
+        return after
+    except (ArtifactLifecycleError, OSError, ValueError, RecursionError) as exc:
+        raise DailyProgressError("Daily PUT intent cannot be safely admitted") from exc
+
+
+def transport_replay_guard(path: Path, projection: DailyProgressProjection, *,
+                           base_url: str, username: str) -> TransportReplayGuard:
+    """Under canonical_io_lock only. Retain the existing receipt format and never clear an intent.
+
+    A receipt alone already forbids another PUT. An immutable *intent* covers
+    the otherwise indistinguishable interval between external effect and receipt.
+    An intent is not an outcome, proof of dispatch, or Stage Ref input.
+    """
+    receipt = preflight_transport_result(path, projection)
+    intent_path = _put_intent_path(path)
+    scope = sha256_bytes(_canonical_json_bytes({
+        "url": build_target_url(base_url, projection.target_path), "account": username,
+    }))
+    expected = check_put_intent(path, projection.sha256, receipt, expected_scope=scope, reaffirm=True)
+    if receipt is not None:
+        expected = receipt.after_content_sha256
+
+    def reserve(before: str, after: str) -> None:
+        if expected is not None or os.path.lexists(intent_path):
+            raise DailyProgressConflict("prior Daily PUT intent or receipt; refusing dispatch")
+        try:
+            _require_safe_directory(path.parent, create=True)
+            # Do not confuse idempotent publication of *identical bytes* with
+            # winning the right to dispatch: every new reservation is distinct.
+            _store_immutable(intent_path, _put_intent_bytes(
+                projection.sha256, scope, before, after, secrets.token_hex(16)))
+        except (ArtifactLifecycleError, OSError) as exc:
+            raise DailyProgressError("Daily PUT intent not durably published") from exc
+
+    return TransportReplayGuard(expected, reserve)
 
 
 def _reaffirm_existing_transport_result(
@@ -1434,16 +1529,14 @@ def apply_main(argv: Iterable[str] | None = None) -> int:
         projection = load_projection(args.projection)
         password = _read_password(args.password_file)
         with canonical_io_lock(args.state_root):
-            existing = preflight_transport_result(args.result, projection)
+            guard = transport_replay_guard(args.result, projection, base_url=args.base_url, username=args.username)
             result = apply_projection(
                 projection,
                 base_url=args.base_url,
                 username=args.username,
                 password=password,
                 timeout=args.timeout,
-                expected_after_content_sha256=(
-                    existing.after_content_sha256 if existing is not None else None
-                ),
+                expected_after_content_sha256=guard.expected_after, before_put=guard.before_put,
             )
             persisted = persist_transport_result(
                 args.result,

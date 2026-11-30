@@ -32,7 +32,7 @@ def _receipt(outcome="applied"):
         grounded_summary_sha256="c" * 64,
         section_body_sha256="d" * 64,
         outcome=outcome,
-        before_content_sha256="e" * 64,
+        before_content_sha256=("f" if outcome == "already_desired" else "e") * 64,
         after_content_sha256="f" * 64,
         completed_at="2026-10-13T00:00:00Z",
     )

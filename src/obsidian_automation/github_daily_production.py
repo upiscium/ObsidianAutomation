@@ -31,13 +31,15 @@ from .github_daily_progress import (
     DailyProgressConflict,
     DailyProgressError,
     DailyProgressTargetMissing,
+    DailyProgressProjection,
     apply_projection,
     load_grounded_summary,
     load_projection,
     make_projection,
     persist_transport_result,
     parse_transport_result,
-    preflight_transport_result,
+    transport_replay_guard,
+    check_put_intent,
     store_projection,
 )
 from .github_daily_summary import (
@@ -157,7 +159,7 @@ def _read_ref(
         raise DailyProductionError("stage ref cannot be safely read") from exc
     try:
         value = json.loads(data)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise DailyProductionError("stage ref is invalid JSON") from exc
     if not isinstance(value, dict):
         raise DailyProductionError("stage ref must be an object")
@@ -170,7 +172,7 @@ def _read_ref(
         raise DailyProductionError("stage ref date does not match path")
     try:
         canonical = _canonical_json_bytes(value)
-    except UnicodeError as exc:
+    except (UnicodeError, RecursionError) as exc:
         # json.loads accepts escaped lone surrogates, but strict UTF-8
         # canonicalization cannot encode them. Refuse as a managed invalid
         # stage ref rather than leaking a raw UnicodeEncodeError traceback.
@@ -338,7 +340,12 @@ def _pending_dates(
             continue
         # Also reject dangling symlink refs rather than treating them as
         # missing and initiating a potentially expensive fresh model call.
-        _read_ref(path, stage=completed_stage, target_date=target)
+        ref = _read_ref(path, stage=completed_stage, target_date=target)
+        if completed_stage == "transport":
+            # A syntactically valid date ref alone is not a completed transport.
+            # The Writer may read Projection/Transport, NOT Evidence or Summary.
+            _, _, projection = _projection_for_date(root, target)
+            _verified_transport_outcome(directory, ref, projection)
         found_complete = True
     if found_complete:
         _reaffirm_ref_directory_durable(directory)
@@ -603,26 +610,43 @@ def apply_pending(
             transport_dir
             / f"{projection_sha}.github-daily-progress.transport-result.json"
         )
+        ref_path = _ref_path(transport_dir, target)
         try:
             with canonical_io_lock(pipeline_root):
+                # Two scans can select a pending date before either worker obtains
+                # the lock. Validate the winner's ref instead of contacting DAV.
+                if os.path.lexists(ref_path):
+                    ref = _read_ref(ref_path, stage="transport", target_date=target)
+                    _verified_transport_outcome(transport_dir, ref, projection)
+                    _reaffirm_ref_directory_durable(transport_dir)
+                    continue
                 # A valid prior receipt is admitted under the Writer I/O lock.
                 # Compare the desired full-note hash before PUT rather than
                 # discovering external state drift after a remote CAS effect.
-                existing = preflight_transport_result(result_path, projection)
+                guard = transport_replay_guard(result_path, projection, base_url=base_url, username=username)
                 result = apply_projection(
                     projection,
                     base_url=base_url,
                     username=username,
                     password=password,
                     timeout=timeout,
-                    expected_after_content_sha256=(
-                        existing.after_content_sha256 if existing is not None else None
-                    ),
+                    expected_after_content_sha256=guard.expected_after, before_put=guard.before_put,
                 )
                 result_bytes = persist_transport_result(
                     result_path,
                     result,
                 )
+                # The Stage Ref is part of this local transaction. Its hash AND
+                # outcome come from the same first immutable receipt.
+                persisted_receipt = parse_transport_result(result_bytes)
+                if persisted_receipt.projection_sha256 != projection_sha:
+                    raise DailyProductionError("transport receipt projection binding mismatch")
+                _write_ref(ref_path, {
+                    "record_version": RECORD_VERSION, "stage": "transport", "date": target,
+                    "projection_sha256": projection_sha,
+                    "transport_result_sha256": sha256_bytes(result_bytes),
+                    "outcome": persisted_receipt.outcome,
+                })
         except DailyProgressTargetMissing:
             retryable.append(target)
             continue
@@ -636,25 +660,6 @@ def apply_pending(
                 continue
             raise
 
-        result_sha = sha256_bytes(result_bytes)
-        # The immutable receipt's historical outcome is authoritative. A
-        # crash after an "applied" receipt but before Stage Ref publication
-        # can legitimately replay as "already_desired"; do not write a ref
-        # pairing the old receipt SHA with the newer runtime outcome.
-        persisted_receipt = parse_transport_result(result_bytes)
-        if persisted_receipt.projection_sha256 != projection_sha:
-            raise DailyProductionError("transport receipt projection binding mismatch")
-        _write_ref(
-            _ref_path(transport_dir, target),
-            {
-                "record_version": RECORD_VERSION,
-                "stage": "transport",
-                "date": target,
-                "projection_sha256": projection_sha,
-                "transport_result_sha256": result_sha,
-                "outcome": persisted_receipt.outcome,
-            },
-        )
         completed.append(target)
 
     return tuple(completed), tuple(retryable)
@@ -751,10 +756,24 @@ def live_status(root: Path, target_date: str) -> dict[str, object]:
         stage="transport",
         target_date=target,
     )
+    outcome = _verified_transport_outcome(transport_dir, transport_ref, projection)
+    # Only report transport-complete after all validated parent entries have
+    # passed durability revalidation. This is not a new remote observation.
+    _reaffirm_ref_directory_durable(transport_dir)
+    state["transport_outcome"] = outcome
+    return {"record_version": RECORD_VERSION, "date": target, "stages": state, "complete": True}
+
+
+def _verified_transport_outcome(transport_dir: Path, transport_ref: Mapping[str, object],
+                                projection: DailyProgressProjection) -> str:
+    """Shared by the terminal skip and Smoke. No DAV or upstream store discovery."""
+    if set(transport_ref) != {"record_version", "stage", "date", "projection_sha256",
+                              "transport_result_sha256", "outcome"}:
+        raise DailyProductionError("transport ref has invalid fields")
     if _sha_field(
         transport_ref,
         "projection_sha256",
-    ) != projection_sha:
+    ) != projection.sha256:
         raise DailyProductionError(
             "live canary transport projection binding mismatch"
         )
@@ -772,7 +791,7 @@ def live_status(root: Path, target_date: str) -> dict[str, object]:
         )
     result_path = (
         transport_dir
-        / f"{projection_sha}.github-daily-progress.transport-result.json"
+        / f"{projection.sha256}.github-daily-progress.transport-result.json"
     )
     try:
         result_data = _read_bounded_stage_ref(
@@ -790,32 +809,24 @@ def live_status(root: Path, target_date: str) -> dict[str, object]:
         # The SHA by itself only binds some bytes; it does not attest a
         # complete, schema-valid Transport Result or its upstream identity.
         result = parse_transport_result(result_data)
+        check_put_intent(result_path, projection.sha256, result)
     except DailyProgressError as exc:
         raise DailyProductionError(
             "live canary transport result is invalid receipt"
         ) from exc
     if (
-        result.projection_sha256 != projection_sha
-        or result.date != target
+        result.projection_sha256 != projection.sha256
+        or result.date != projection.date
         or result.target_path != projection.target_path
-        or result.evidence_bundle_sha256 != evidence_sha
-        or result.grounded_summary_sha256 != summary_sha
+        or result.evidence_bundle_sha256 != projection.evidence_bundle_sha256
+        or result.grounded_summary_sha256 != projection.grounded_summary_sha256
         or result.section_body_sha256 != projection.section_body_sha256
         or result.outcome != outcome
     ):
         raise DailyProductionError(
             "live canary transport result binding mismatch"
         )
-    # Only report transport-complete after all four stage-ref parent entries
-    # and the scheduled-date entry have passed durability revalidation.
-    _reaffirm_ref_directory_durable(transport_dir)
-    state["transport_outcome"] = outcome
-    return {
-        "record_version": RECORD_VERSION,
-        "date": target,
-        "stages": state,
-        "complete": True,
-    }
+    return outcome
 
 
 def schedule_main(argv: Iterable[str] | None = None) -> int:

@@ -82,12 +82,26 @@ def test_stage_ref_conflict_fails_closed(tmp_path: Path) -> None:
 
 def test_old_pending_date_survives_new_schedule_date(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = _root(tmp_path)
     production.enqueue_date(root, "2026-10-05")
     production.enqueue_date(root, "2026-10-06")
 
     transport = root / production.TRANSPORT_DIR
+    newer = DailyProgressTransportResult(
+        projection_sha256="a"*64, date="2026-10-06", target_path="00-DailyNote/2026/10/2026-10-06.md",
+        evidence_bundle_sha256="b"*64, grounded_summary_sha256="c"*64, section_body_sha256="d"*64,
+        before_content_sha256="e"*64, after_content_sha256="f"*64, outcome="applied",
+        completed_at="2026-10-13T00:00:00Z",
+    )
+    result_bytes = production.persist_transport_result(
+        transport / f"{newer.projection_sha256}.github-daily-progress.transport-result.json", newer)
+    projection = SimpleNamespace(sha256=newer.projection_sha256, date=newer.date, target_path=newer.target_path,
+                                 evidence_bundle_sha256=newer.evidence_bundle_sha256,
+                                 grounded_summary_sha256=newer.grounded_summary_sha256,
+                                 section_body_sha256=newer.section_body_sha256)
+    monkeypatch.setattr(production, "_projection_for_date", lambda *_: (projection.sha256, None, projection))
     production._write_ref(
         production._ref_path(transport, "2026-10-06"),
         {
@@ -95,7 +109,7 @@ def test_old_pending_date_survives_new_schedule_date(
             "stage": "transport",
             "date": "2026-10-06",
             "projection_sha256": "a" * 64,
-            "transport_result_sha256": "b" * 64,
+            "transport_result_sha256": production.sha256_bytes(result_bytes),
             "outcome": "applied",
         },
     )
@@ -218,7 +232,7 @@ def test_target_missing_stays_pending_without_transport_ref(
     production.enqueue_date(root, "2026-10-05")
     writer_identity = "fixture-writer"
     credential_fixture = tmp_path / "credential-fixture"
-    projection = SimpleNamespace(sha256="a" * 64, date="2026-10-05")
+    projection = SimpleNamespace(sha256="a" * 64, date="2026-10-05", target_path="00-DailyNote/2026/10/2026-10-05.md")
 
     monkeypatch.setattr(
         production,
@@ -271,7 +285,8 @@ def test_successful_transport_ref_makes_rerun_idempotent(
     production.enqueue_date(root, "2026-10-05")
     writer_identity = "fixture-writer"
     credential_fixture = tmp_path / "credential-fixture"
-    projection = SimpleNamespace(sha256="a" * 64, date="2026-10-05")
+    projection = SimpleNamespace(sha256="a" * 64, date="2026-10-05", target_path="00-DailyNote/2026/10/2026-10-05.md",
+                                 evidence_bundle_sha256="b"*64, grounded_summary_sha256="c"*64, section_body_sha256="d"*64)
     calls = 0
 
     monkeypatch.setattr(
@@ -297,13 +312,13 @@ def test_successful_transport_ref_makes_rerun_idempotent(
     def apply(*_args, **_kwargs):
         nonlocal calls
         calls += 1
-        return SimpleNamespace(outcome="already_desired")
+        return fixture_receipt
 
     monkeypatch.setattr(production, "apply_projection", apply)
     fixture_receipt = DailyProgressTransportResult(
         projection_sha256="a" * 64,
         date="2026-10-05",
-        target_path="00-DailyNote/2026-10-05.md",
+        target_path=projection.target_path,
         evidence_bundle_sha256="b" * 64,
         grounded_summary_sha256="c" * 64,
         section_body_sha256="d" * 64,
@@ -311,11 +326,6 @@ def test_successful_transport_ref_makes_rerun_idempotent(
         before_content_sha256="e" * 64,
         after_content_sha256="e" * 64,
         completed_at="2026-10-13T00:00:00Z",
-    ).to_json_bytes()
-    monkeypatch.setattr(
-        production,
-        "persist_transport_result",
-        lambda _path, _result: fixture_receipt,
     )
 
     first = production.apply_pending(
@@ -546,7 +556,7 @@ def test_live_status_distinguishes_pending_and_complete(
         {**production.json.loads(result_data), "section_body_sha256": "0" * 64},
         # Both outcomes are individually supported, but must match the
         # previously published Stage Ref rather than simply be valid strings.
-        {**production.json.loads(result_data), "outcome": "already_desired"},
+        {**production.json.loads(result_data), "outcome": "already_desired", "before_content_sha256": "f" * 64},
     ):
         corrupt_result = production._canonical_json_bytes(receipt_value)
         result_path.write_bytes(corrupt_result)

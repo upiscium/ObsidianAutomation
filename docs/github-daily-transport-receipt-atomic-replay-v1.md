@@ -79,3 +79,75 @@ This source PR alone is not enough to re-enable Daily:
   guards and the stopped Daily timer.
 - No Stage/Activate, live Writer, Vault, Nextcloud CAS, historical ref
   rewrite, or timer enable is approved by this document.
+
+## Local acceptance follow-up to Draft R6 (`77a6cc46`)
+
+This section describes **the local worktree changes**, not what is in the
+published PR. The original immutable receipt and Stage Ref formats and their
+no-overwrite/fsync protocol are retained. There are two different decisions:
+whether a still-pending transport may send a PUT, and whether a published
+Stage Ref can be treated as a historical completion.
+
+| State on restart (same projection, result path, private store and account) | Permitted action |
+| --- | --- |
+| New work, no prior intent or receipt | GET the target. If an update is needed, save a durable intent, then make the existing strong `If-Match` PUT and read back. A no-op needs no PUT intent. |
+| Sent **or possibly sent**; only the intent is durable | GET only. If both the full representation and projected desired bytes match the reserved after-hash, record **`already_desired`**. It is not evidence the previous process made the change. Otherwise no receipt/ref and no second PUT. |
+| Receipt durable; Stage Ref absent | Validate and reaffirm the receipt first. GET only; exact match permits publication of a ref using the **saved** outcome and SHA, even if the new observation is `already_desired`. A missing note stays pending; drift does not authorize repair. |
+| Stage Ref visible, including after a crash before directory fsync | Verify the projection, receipt hash, exact bindings and supported outcome, then re-fsync the directory. No DAV request. If inconsistent, report an error rather than skip or replace it. |
+
+The reservation is one sibling of the existing result, `<result>.intent.json`,
+in the **same** Transport directory. It is atomically published using the
+same primitive/umask as the result. It records a new attempt ID, projection
+SHA, a digest of the exact target URL and account, and before/after full-note
+hashes. It contains no credentials, URL, username or note text. The file is
+retained, including on an uncertain send or known refusal. It is not a success
+receipt. In particular, a process can die after reserving and **before** sending;
+the next process still cannot distinguish that case merely from the bytes
+being back in their original state. A crash before the receipt from an **old**
+Writer without this intent cannot retrospectively be made idempotent.
+
+Both CLI entrypoints use the guard under the existing canonical I/O lock.
+The scheduled Writer rechecks the terminal ref under that lock and holds it
+through ref publication. A losing concurrent scan does not submit another
+PUT, perform a redundant GET, or report a second completion. For validated
+skips the Writer reads only its permitted Schedule, Projection and Transport
+stages, **not** Evidence or Summary. Live Smoke additionally verifies
+those upstream artifacts: `complete:true` is local historical evidence,
+not proof of the current contents of a remote note.
+
+A bounded successful Daily GET must supply a complete identity representation
+with an unambiguous matching `Content-Length` or complete chunked framing.
+A matching prefix, a range, mixed framing, or a close-delimited response of
+unknown completeness is insufficient to create/reuse a success. Failed
+observations are not permission to send again. The strict framing option
+does not change the HTTP policy for other transports.
+
+**When a date is blocked:** retain its projection, intent (if present),
+receipt and ref together. With the Writer quiesced, the operator first
+checks the exact date, projection/upstream hashes, saved receipt SHA/outcome,
+configured destination/account and a separately authorized read of the
+whole current note. A missing note or unavailable read can be observed
+again; if the owner independently establishes the intended exact bytes, the
+pending result can reconcile by GET without a PUT. If an edit was intended,
+the target/binding is uncertain, a required artifact is corrupt or the
+unreceipted attempt predates the fence, leave the date blocked for an
+explicit recovery decision (restore the authenticated matching state from
+backup or plan a separately authorized revision). Do **not** unlink the
+intent, point `--result` somewhere else, synthesize a receipt, or edit an
+accepted ref to force a retry. There is no automatic resend/repair command.
+Backups/cutover must preserve all these files, not restore a result without
+its accompanying state. Legacy v1 receipts remain usable for read-only
+reconciliation at the same trusted configuration; they do not identify the
+historical server/account by themselves.
+
+Reproduce without any service or provider credentials from this worktree:
+
+```sh
+PYTHONPATH="$PWD/src" python -m pytest -q -s --tb=short tests/test_338_transport_restart.py
+```
+
+The harness terminates a disposable child at precise boundaries and starts a
+fresh interpreter. It exercises real receipt/ref files, the lock, the HTTP
+client and the date-scoped Smoke reader; it substitutes upstream evidence,
+test-only settings and a loopback DAV server. Process exit and injected
+fsync errors are **not** physical power-loss or real Nextcloud/ACL tests.

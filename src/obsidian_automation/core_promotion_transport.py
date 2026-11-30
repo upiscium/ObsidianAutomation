@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -179,6 +180,7 @@ def _real_http_request(
     body: bytes | None = None,
     timeout: float = 30.0,
     response_limit: int = MAX_REMOTE_RESPONSE_BYTES,
+    require_complete_get: bool = False,
 ) -> HTTPResponse:
     parsed = urlsplit(target_url)
     auth = _authorization(username, password)
@@ -192,10 +194,24 @@ def _real_http_request(
         raw = response.read(response_limit + 1)
         status = response.status
         etag = response.getheader("ETag") or response.getheader("OC-ETag")
+        if require_complete_get and method == "GET" and status == 200:
+            # read(n) can return a short prefix without raising IncompleteRead.
+            # A prefix that happens to match yesterday's receipt is not proof.
+            lengths = response.headers.get_all("Content-Length", [])
+            codings = response.headers.get_all("Transfer-Encoding", [])
+            framed = ((not codings and lengths == [str(len(raw))]) or
+                      (not lengths and [c.lower() for c in codings] == ["chunked"] and response.chunked))
+            if (not framed or len(raw) > response_limit or response.getheader("Content-Range") is not None
+                    or response.getheader("Content-Encoding", "identity").lower() != "identity"):
+                raise PromotionTransportNetworkError("cannot verify the complete WebDAV representation")
     except OSError as exc:
         raise PromotionTransportNetworkError(
             f"WebDAV {method} request failed before a trustworthy response was obtained: {exc}"
         ) from exc
+    except http.client.HTTPException as exc:
+        if not require_complete_get:
+            raise
+        raise PromotionTransportNetworkError("incomplete WebDAV GET") from exc
     finally:
         conn.close()
     if len(raw) > response_limit:

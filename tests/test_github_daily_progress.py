@@ -37,7 +37,7 @@ from obsidian_automation.github_daily_summary import (
 )
 
 
-def _bundle():
+def _collected_bundle():
     start, _ = _date_window(date(2026, 10, 5))
     issue_body = _bounded_text(
         "fixed parser",
@@ -87,6 +87,11 @@ def _bundle():
         ],
         events=[issue, commit],
     )
+    return collected, issue, commit
+
+
+def _bundle():
+    collected, issue, commit = _collected_bundle()
     bundle = parse_evidence_bundle(collected.canonical_bytes)
     return bundle, issue, commit
 
