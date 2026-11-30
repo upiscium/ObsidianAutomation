@@ -1,0 +1,20 @@
+<section class="manager-global-card" aria-labelledby="periodic-settings-title">
+  <h3 id="periodic-settings-title">Periodic Notes · 定期実行設定</h3>
+  <p>定期スケジュールの設定です。Run Once・一回限りの試算とは別の設定で、保存しても直ちに作成されません。</p>
+  <button id="periodic-settings-load" type="button">設定を読み込む</button>
+  <label for="periodic-settings-mode">動作</label>
+  <select id="periodic-settings-mode" disabled>
+    <option value="off">停止</option><option value="dry_run">試算のみ</option><option value="on">有効</option>
+  </select>
+  <label for="periodic-settings-anchor">基準時刻（日本時間）</label>
+  <input id="periodic-settings-anchor" type="time" disabled>
+  <label for="periodic-settings-interval">確認間隔（秒）</label>
+  <input id="periodic-settings-interval" type="number" min="60" max="86400" step="60" disabled>
+  <button id="periodic-settings-save" type="button" disabled>設定を保存</button>
+  <p id="periodic-settings-status" role="status" aria-live="polite">未読み込み</p>
+  <section aria-labelledby="periodic-settings-history-title">
+    <h4 id="periodic-settings-history-title">実行履歴</h4>
+    <p id="periodic-settings-history">履歴は設定読み込み後に表示されます。</p>
+  </section>
+</section>
+<script defer src="/static/periodic-settings.js"></script>

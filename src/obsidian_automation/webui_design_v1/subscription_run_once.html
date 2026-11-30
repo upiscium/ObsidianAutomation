@@ -1,0 +1,13 @@
+<section class="manager-global-card" aria-labelledby="subscription-run-title">
+  <h3 id="subscription-run-title">Subscription · 指定月の手動計上</h3>
+  <p>既存の月次ノートに未計上の費目だけを追記します。手動実行では対象月の課金日がまだ来ていない費目も対象です。定期実行の設定は変わりません。</p>
+  <label>対象月 (YYYY-MM) <input id="subscription-target-month" type="month" required></label>
+  <label>リクエストID (32桁の小文字16進数) <input id="subscription-request-id" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  <button id="subscription-generate-id" type="button">IDを生成</button>
+  <p id="subscription-visible-id">リクエストID: 未設定</p>
+  <button id="subscription-run" type="button" disabled>Run Once · この月を計上</button>
+  <button id="subscription-lookup" type="button" disabled>同じIDで結果を照会</button>
+  <button id="subscription-new-operation" type="button" disabled>別の操作を準備</button>
+  <p id="subscription-run-status" role="status" aria-live="polite">未実行</p>
+</section>
+<script defer src="/static/subscription-run-once.js"></script>

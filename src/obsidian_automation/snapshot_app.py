@@ -17,11 +17,16 @@ from .github_b3_watcher_bridge import collect_b3_read_only
 from .github_daily_setup import DailySetup, DailySetupError
 from .github_daily_runonce import run_once
 from .github_daily_deterministic_writer import publish_verified_daily
+from .b4_periodic_note import B4DailyPrerequisite
+from .periodic_note_job import PeriodicNotesJob
+from .periodic_preview import PeriodicPreview
+from .recurring_job import RecurringJob
+from .subscription_job import SubscriptionJob
 from .github_project_watcher import GitHubClient
 from .vault_format_job import FormatterJob
 from .vault_format_source import FormatterSource, FormatterSourceError
 from .vault_root_activation import (
-    JobRootGuard, RootPinRefused, https_transport_factory,
+    B4PublicationFence, DashboardJobFence, JobRootGuard, RootPinRefused, https_transport_factory,
 )
 from .vault_bindings import RoleGuard, physical_folder, record_generation, run_verified
 from .vault_root_webui import build_vault_bindings_ui, build_vault_root_ui
@@ -86,21 +91,22 @@ def job_guards(root_guard) -> dict:
     }
 
 
-def make_daily_publisher(daily_setup, daily_state, store, guard, layout):
-    """B4 publisher. #584: re-check the root and role pins right before the
-    PUT and write to the Daily folder that check verified. A refusal there is
-    reported as "nothing sent", not as an unconfirmed outcome."""
+def make_daily_publisher(daily_setup, daily_state, store, guard, layout, *, periodic: B4DailyPrerequisite):
+    """The opted-in app requires both the #584 guard and the #596 handoff."""
     def daily_publisher(preview_receipt):
-        if daily_setup is None or not daily_setup.configured():
-            raise ValueError("Daily delivery source no longer configured")
-        try:
-            verified = guard()
-        except RootPinRefused:
-            raise DailyStageFailure("publication", "vault_root_refused") from None
-        return run_verified(verified, lambda: publish_verified_daily(
-            preview_receipt, cas_root=daily_state / "cas", shared=store,
-            layout=layout,
-        ))
+        with periodic.fence.quiesced() as busy:
+            if busy is not False:
+                raise DailyStageFailure("publication", "daily_note_unconfirmed")
+            if daily_setup is None or not daily_setup.configured():
+                raise ValueError("Daily delivery source no longer configured")
+            try:
+                verified = guard()
+            except RootPinRefused:
+                raise DailyStageFailure("publication", "vault_root_refused") from None
+            return run_verified(verified, lambda: publish_verified_daily(
+                preview_receipt, cas_root=daily_state / "cas", shared=store,
+                layout=layout, periodic=periodic,
+            ))
     return daily_publisher
 
 
@@ -149,6 +155,54 @@ def main() -> int:
         help="Explicitly opt into B4 canonical Daily Note delivery after verified Preview; "
              "normal/default service starts remain Preview-only",
     )
+    periodic_schedule = parser.add_mutually_exclusive_group()
+    periodic_schedule.add_argument(
+        "--periodic-notes", action="store_true",
+        help="Reconcile today's Daily and this month's Monthly at startup and hourly in Asia/Tokyo. "
+             "Default OFF; this flag does not qualify a WebDAV provider for writes.",
+    )
+    periodic_schedule.add_argument(
+        "--periodic-schedule-ui", action="store_true",
+        help="Use the saved, initially Off, JST Periodic Notes schedule in Global System Settings. "
+             "Does not qualify a provider or enable Run Once.",
+    )
+    parser.add_argument(
+        "--periodic-dry-run", action="store_true",
+        help="Expose a read-only JST Daily/Monthly plan button in Global System Settings. "
+             "Default OFF; no schedule, create/append intent, or writer is enabled.",
+    )
+    parser.add_argument(
+        "--periodic-run-once", action="store_true",
+        help="Expose explicit current JST Daily/Monthly checks in Global System Settings; "
+             "default OFF, independent of the hourly schedule and provider qualification.",
+    )
+    subscription_schedule = parser.add_mutually_exclusive_group()
+    subscription_schedule.add_argument(
+        "--subscriptions", action="store_true",
+        help="Reconcile current-month Subscriptions on the existing scheduler; default OFF.",
+    )
+    subscription_schedule.add_argument(
+        "--subscription-schedule-ui", action="store_true",
+        help="Manage the saved JST current-month Subscription schedule in Global System Settings (initially Off).",
+    )
+    parser.add_argument(
+        "--subscription-run-once", action="store_true",
+        help="Expose explicit month + request ID Subscription Sync in Global System Settings. "
+             "Default OFF; does not enable hourly posting or qualify a provider.",
+    )
+    recurring_schedule = parser.add_mutually_exclusive_group()
+    recurring_schedule.add_argument(
+        "--recurring-tasks", action="store_true",
+        help="Check current Recurring definitions and their lookahead windows; default OFF.",
+    )
+    recurring_schedule.add_argument(
+        "--recurring-schedule-ui", action="store_true",
+        help="Manage the saved JST Recurring Task schedule in Global System Settings (initially Off).",
+    )
+    parser.add_argument(
+        "--recurring-run-once", action="store_true",
+        help="Expose manual Recurring Run Once in Global System Settings; default OFF.",
+    )
     parser.add_argument(
         "--vault-root-ui", action="store_true",
         help="#303: enable the WebUI to confirm the Nextcloud account, preview and "
@@ -168,6 +222,26 @@ def main() -> int:
         parser.error("select exactly one of --config and --state")
     if args.daily_publish and args.state is None:
         parser.error("--daily-publish requires the fresh shared --state app")
+    if args.periodic_notes and args.state is None:
+        parser.error("--periodic-notes requires the fresh shared --state app")
+    if args.periodic_schedule_ui and args.state is None:
+        parser.error("--periodic-schedule-ui requires the fresh shared --state app")
+    if args.periodic_run_once and args.state is None:
+        parser.error("--periodic-run-once requires the fresh shared --state app")
+    if args.periodic_dry_run and args.state is None:
+        parser.error("--periodic-dry-run requires the fresh shared --state app")
+    if args.subscriptions and args.state is None:
+        parser.error("--subscriptions requires the fresh shared --state app")
+    if args.subscription_schedule_ui and args.state is None:
+        parser.error("--subscription-schedule-ui requires the fresh shared --state app")
+    if args.subscription_run_once and args.state is None:
+        parser.error("--subscription-run-once requires the fresh shared --state app")
+    if args.recurring_tasks and args.state is None:
+        parser.error("--recurring-tasks requires the fresh shared --state app")
+    if args.recurring_schedule_ui and args.state is None:
+        parser.error("--recurring-schedule-ui requires the fresh shared --state app")
+    if args.recurring_run_once and args.state is None:
+        parser.error("--recurring-run-once requires the fresh shared --state app")
     store = None
     if args.state is not None:
         if not args.state.is_absolute():
@@ -217,9 +291,6 @@ def main() -> int:
     system_guard = guards.get("formatter")
     daily_runner = guard_daily_runner(daily_guard, unguarded_daily_runner)
 
-    daily_publisher = make_daily_publisher(daily_setup, daily_state, store,
-                                           daily_guard, layout)
-
     # B2/B4 and Formatter share one timer thread. No Writer is injected:
     # Source-side deployment is always read-only, irrespective of UI state.
     formatter_state = state / "vault-formatter" if store else None
@@ -239,8 +310,7 @@ def main() -> int:
     # The single in-app scheduler ticks B4. Publication requires explicit
     # --daily-publish regardless of whether --bind exposes a private LAN UI.
     daily_context = (
-        DailyJob(daily_state, daily_runner, configured=daily_setup.configured,
-                 publisher=daily_publisher if args.daily_publish else None)
+        DailyJob(daily_state, daily_runner, configured=daily_setup.configured)
         if daily_setup is not None else nullcontext(None)
     )
 
@@ -273,6 +343,13 @@ def main() -> int:
         server.daily_setup = daily_setup
         server.formatter_job = formatter_job
         server.b3_observer_job = b3_job
+        if args.daily_publish:
+            # Install before starting the scheduler/HTTP loop, when all four
+            # live Jobs exist. No production create qualification is supplied.
+            fence = B4PublicationFence(store, snapshot_job=job, daily_job=daily_job,
+                                       formatter_job=formatter_job, b3_observer_job=b3_job)
+            daily_job.publisher = make_daily_publisher(
+                daily_setup, daily_state, store, daily_guard, layout, periodic=B4DailyPrerequisite(fence))
         if args.vault_root_ui:
             # Opt-in only. Without the flag the routes stay 404/405.
             server.vault_root_selection = build_vault_root_ui(store, server)
@@ -285,8 +362,42 @@ def main() -> int:
         phase_job = B3PhaseRuntime(b3_job) if b3_job is not None else None
         hooks = tuple(item.tick for item in (daily_job, formatter_job, b3_job, phase_job)
                       if item is not None)
-        job.start_scheduler(tick_hooks=hooks)
-        server.serve_forever(poll_interval=0.25)
+        fence = (DashboardJobFence(store, snapshot_job=job, daily_job=daily_job,
+                                   formatter_job=formatter_job, b3_observer_job=b3_job)
+                 if store is not None else None)
+        periodic_context = (PeriodicNotesJob(store, job, fence, enabled=args.periodic_notes,
+                                             manual_enabled=args.periodic_run_once, managed=args.periodic_schedule_ui)
+                            if store is not None else nullcontext(None))
+        subscription_context = (SubscriptionJob(store, job, fence, enabled=args.subscriptions,
+                                                manual_enabled=args.subscription_run_once, managed=args.subscription_schedule_ui)
+                                if store is not None else nullcontext(None))
+        recurring_context = (RecurringJob(store, job, fence, enabled=args.recurring_tasks,
+                                          managed=args.recurring_schedule_ui, manual_enabled=args.recurring_run_once)
+                             if store is not None else nullcontext(None))
+        with periodic_context as periodic, subscription_context as subscriptions, recurring_context as recurring:
+            if args.periodic_schedule_ui:
+                server.periodic_settings = periodic.schedule
+            if args.recurring_schedule_ui:
+                server.recurring_settings = recurring.schedule
+            if args.subscription_schedule_ui:
+                server.subscription_settings = subscriptions.schedule
+            if args.periodic_dry_run:
+                server.periodic_preview = PeriodicPreview(store, fence)
+            if args.periodic_run_once:
+                server.periodic_run_once = periodic
+            if args.subscription_run_once:
+                server.subscription_run_once = subscriptions
+            if args.recurring_run_once:
+                server.recurring_run_once = recurring
+            hooks += tuple(owner.tick for owner, enabled in (
+                (periodic, args.periodic_notes or args.periodic_schedule_ui),
+                (subscriptions, args.subscriptions or args.subscription_schedule_ui),
+                (recurring, args.recurring_tasks or args.recurring_schedule_ui)) if enabled)
+            job.start_scheduler(tick_hooks=hooks)
+            try:
+                server.serve_forever(poll_interval=0.25)
+            finally:
+                job.stop_scheduler()  # no new admissions while hook owners drain/close
     return 0
 
 

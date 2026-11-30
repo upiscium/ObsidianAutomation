@@ -19,7 +19,7 @@ blocked with zero provider I/O while the proof register is unproven.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -64,7 +64,7 @@ class JobFence(Protocol):
     def after_change(self) -> None: ...
 
 
-class DashboardJobFence:
+class _DashboardJobLocks:
     """Same lock order as ``POST /api/v1/nextcloud/connections``:
     Formatter write gate -> Snapshot -> Daily -> Formatter -> B3 (last)."""
 
@@ -80,14 +80,36 @@ class DashboardJobFence:
         self._formatter = formatter_job
         self._b3 = b3_observer_job
 
+    def _jobs_and_locks(self):
+        jobs = [j for j in (self._snapshot, self._daily, self._formatter, self._b3) if j]
+        locks = [self._formatter._write_gate] if self._formatter else []
+        return jobs, [*locks, *(job._lock for job in jobs)]
+
+    @contextmanager
+    def _locked_jobs(self):
+        jobs, locks = self._jobs_and_locks()
+        with ExitStack() as stack:
+            for lock in locks:
+                stack.enter_context(lock)
+            yield jobs
+
+
+class DashboardJobFence(_DashboardJobLocks):
+    @contextmanager
+    def try_quiesced(self) -> Iterator[bool]:
+        """For a synchronous read preview: never queue the HTTP handler behind a remote operation."""
+        jobs, locks = self._jobs_and_locks()
+        with ExitStack() as stack:
+            for lock in locks:
+                if not lock.acquire(blocking=False):
+                    yield True
+                    return
+                stack.callback(lock.release)
+            yield any(job.db.execute(_BUSY).fetchone() for job in jobs)
+
     @contextmanager
     def quiesced(self) -> Iterator[bool]:
-        jobs = [j for j in (self._snapshot, self._daily, self._formatter, self._b3) if j]
-        with ExitStack() as stack:
-            stack.enter_context(self._formatter._write_gate if self._formatter
-                                else nullcontext())
-            for job in jobs:
-                stack.enter_context(job._lock)
+        with self._locked_jobs() as jobs:
             yield any(job.db.execute(_BUSY).fetchone() for job in jobs)
 
     def after_change(self) -> None:
@@ -101,6 +123,26 @@ class DashboardJobFence:
             self._formatter.connections_saved()
         if self._snapshot and self._store.load() is not None:
             self._snapshot.connections_saved(self._store.generation())
+
+
+class B4PublicationFence(_DashboardJobLocks):
+    """All fresh-app Job locks, except the *current B4 publisher* is not busy.
+
+    Grants no configuration-change authority. The ordinary dashboard fence
+    still refuses every queued/running B4, including this publisher.
+    """
+
+    def __init__(self, store, *, snapshot_job, daily_job, formatter_job, b3_observer_job):
+        if daily_job is None or formatter_job is None or b3_observer_job is None:
+            raise ValueError("b4_publication_jobs_required")
+        super().__init__(store, snapshot_job=snapshot_job, daily_job=daily_job,
+                         formatter_job=formatter_job, b3_observer_job=b3_observer_job)
+
+    @contextmanager
+    def quiesced(self) -> Iterator[bool]:
+        with self._locked_jobs() as jobs:
+            yield (not self._daily.owns_publication() or
+                   any(j.db.execute(_BUSY).fetchone() for j in jobs if j is not self._daily))
 
 
 def read_private_json(path: Path, limit: int = 65536) -> object:

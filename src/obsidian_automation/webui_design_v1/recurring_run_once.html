@@ -1,0 +1,12 @@
+<section class="manager-global-card" aria-labelledby="recurring-run-title">
+  <h3 id="recurring-run-title">Recurring · 手動一括実行</h3>
+  <p>サーバーが日本時間で対象日を決定します。日付・UID・パスは送信しません。結果不明の場合は同じIDで照会してください。</p>
+  <label>リクエストID (32桁の小文字16進数) <input id="recurring-request-id" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  <button id="recurring-generate-id" type="button">IDを生成</button>
+  <p id="recurring-visible-id">リクエストID: 未設定</p>
+  <button id="recurring-run" type="button" disabled>Run Once · 一括実行</button>
+  <button id="recurring-lookup" type="button" disabled>同じIDで結果を照会</button>
+  <button id="recurring-new-operation" type="button" disabled>別の操作を準備</button>
+  <p id="recurring-run-status" role="status" aria-live="polite">未実行</p>
+</section>
+<script defer src="/static/recurring-run-once.js"></script>

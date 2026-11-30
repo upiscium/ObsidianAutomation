@@ -65,10 +65,14 @@ class SnapshotJob:
         self._stop = threading.Event()
         self._scheduler: threading.Thread | None = None
 
-    def close(self) -> None:
+    def stop_scheduler(self) -> None:
+        """Drain hook dispatch before the application closes any hook's Job/DB."""
         self._stop.set()
         if self._scheduler:
-            self._scheduler.join(timeout=3)
+            self._scheduler.join()
+
+    def close(self) -> None:
+        self.stop_scheduler()
         if self._worker:
             self._worker.join(timeout=10)
             if self._worker.is_alive():

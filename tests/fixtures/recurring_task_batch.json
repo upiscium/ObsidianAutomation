@@ -1,0 +1,21 @@
+{
+  "today": "2024-02-28",
+  "definitions": {
+    "02-Task/Recurring/管理/月末.md": {
+      "type": "recurring-task", "uid": "rct_month-end", "title": "月末確認",
+      "enabled": true, "frequency": "monthly", "anchor": "2024-01-31",
+      "lookahead_days": 32, "start_offset_days": null, "due_offset_days": 1
+    },
+    "02-Task/Recurring/Review/原本 名.md": {
+      "type": "recurring-task", "uid": " rct_leap-1 ", "title": "  支出 \"仮\" \\ $5  ",
+      "enabled": true, "frequency": "daily", "interval": 2, "anchor": "2024-02-29",
+      "lookahead_days": 3, "start_offset_days": "-2", "due_offset_days": 1,
+      "priority": "medium", "workspace": "[[03-Workspace/研究|研究]]",
+      "project": "[[10-Project/試行|試行]]"
+    },
+    "02-Task/Recurring/Disabled.md": {
+      "type": "recurring-task", "uid": "rct_off", "title": "Off",
+      "enabled": false, "frequency": "daily", "anchor": "2024-02-28"
+    }
+  }
+}

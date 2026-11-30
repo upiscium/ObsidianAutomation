@@ -33,6 +33,9 @@ from .admin_operation_web import (
 from .admin_status import aggregate_status
 from .admin_ai_status import load_ai_health
 from .snapshot_job import SnapshotJob, Invalid as SnapshotInvalid
+from .note_requests import RequestConflict, parse_request_body, valid_request_id
+from .subscription_requests import parse_request as parse_subscription_request
+from .note_mode_settings import parse_mode_request, SettingsConflict
 from .snapshot_setup import validate_nextcloud, GITEA_FIELDS
 from .github_daily_job import DailyJob, Invalid as DailyInvalid
 from .vault_root_activation import reset_pin_after_connection_save
@@ -81,6 +84,8 @@ HTML = """<!doctype html>
   <script defer src="/static/setup-readiness.js"></script>
   <script defer src="/static/vault-root.js"></script>
   <script defer src="/static/vault-bindings.js"></script>
+  <!-- note-run-once-script -->
+  <!-- note-schedule-settings-script -->
 </head>
 <body>
   <main class="frame">
@@ -161,6 +166,9 @@ HTML = """<!doctype html>
           <h3>GitHub Settings</h3>
           <p>Daily Progressで使用するGitHub接続を設定します。</p>
         </section>
+        <!-- note-settings-panels -->
+        <!-- note-run-once-panels -->
+        <!-- periodic-preview-panel -->
       </div>
       <details id="manager-advanced" class="manager-global-card">
         <summary>Advanced · system health / operation preview</summary>
@@ -1406,8 +1414,24 @@ WORKFLOW_UI_ASSETS = {
     "/static/setup-readiness.js": ("setup_readiness.js", "text/javascript; charset=utf-8"),
     "/static/vault-root.js": ("vault_root.js", "text/javascript; charset=utf-8"),
     "/static/vault-bindings.js": ("vault_bindings.js", "text/javascript; charset=utf-8"),
+    "/static/subscription-run-once.js": ("subscription_run_once.js", "text/javascript; charset=utf-8"),
+    "/static/recurring-run-once.js": ("recurring_run_once.js", "text/javascript; charset=utf-8"),
+    "/static/periodic-run-once.js": ("periodic_run_once.js", "text/javascript; charset=utf-8"),
+    "/static/periodic-preview.js": ("periodic_preview.js", "text/javascript; charset=utf-8"),
+    "/static/note-run-once.js": ("note_run_once.js", "text/javascript; charset=utf-8"),
+    "/static/core-request-slot.js": ("core_request_slot.js", "text/javascript; charset=utf-8"),
     "/static/status-manager.css": ("status_manager.css", "text/css; charset=utf-8"),
+    "/static/periodic-settings.js": ("periodic_settings.js", "text/javascript; charset=utf-8"),
+    "/static/recurring-settings.js": ("recurring_settings.js", "text/javascript; charset=utf-8"),
+    "/static/subscription-settings.js": ("subscription_settings.js", "text/javascript; charset=utf-8"),
+    "/static/note-schedule-settings.js": ("note_schedule_settings.js", "text/javascript; charset=utf-8"),
 }
+
+# Fixed note UI adapters. No arbitrary job names, database columns or DAV targets from HTTP.
+_NOTE_PANELS = {"/api/v1/periodic": "periodic", "/api/v1/recurring": "recurring", "/api/v1/subscriptions": "subscription"}
+_NOTE_POSTS = {base + "/runs": name + "_run_once" for base, name in _NOTE_PANELS.items()}
+_CORE_MANUAL_PAGES = {"/core/recurring": "recurring", "/core/subscriptions": "subscription"}
+_SCHEDULE_SETTINGS = {base + "/settings":name for base, name in _NOTE_PANELS.items()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1479,6 +1503,42 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._origin_allowed():
             self._reply(403, b"Forbidden")
+            return
+        panels = [name for name in _NOTE_PANELS.values() if getattr(self.server, name + "_run_once") is not None]
+        schedules = [name for name in _SCHEDULE_SETTINGS.values() if getattr(self.server, name + "_settings") is not None]
+        if self.path in _CORE_MANUAL_PAGES:
+            name = _CORE_MANUAL_PAGES[self.path]
+            if self.requestline.split()[1] != self.path or name not in panels:
+                self._reply(404, "この機能の手動受付は無効です。未送信です。".encode(), "text/plain; charset=utf-8")
+                return
+            assets = files("obsidian_automation").joinpath("webui_design_v1")
+            page = assets.joinpath("core_manual.html").read_text(encoding="utf-8").replace(
+                "<!-- manual-panel -->", assets.joinpath(name + "_run_once.html").read_text(encoding="utf-8"))
+            self._reply(200, page.encode(), "text/html; charset=utf-8")
+            return
+        if ((self.path == "/static/note-schedule-settings.js" and not schedules) or
+                (self.path == "/static/core-request-slot.js" and not set(panels).intersection(_CORE_MANUAL_PAGES.values())) or
+                any(self.path == f"/static/{name}-settings.js" and name not in schedules for name in _SCHEDULE_SETTINGS.values()) or
+                (self.path == "/static/periodic-preview.js" and self.server.periodic_preview is None) or
+                (self.path == "/static/note-run-once.js" and not panels) or
+                any(self.path == f"/static/{name}-run-once.js" and name not in panels for name in _NOTE_PANELS.values())):
+            self._reply(404, b"Not found")
+            return
+        for base, name in _NOTE_PANELS.items():
+            prefix = base + "/requests/"
+            if not self.path.startswith(prefix):
+                continue
+            job = getattr(self.server, name + "_run_once")
+            request_id = self.path[len(prefix):]
+            if job is None or self.requestline.split()[1] != self.path or not valid_request_id(request_id):
+                self._reply(404, b"Not found")
+                return
+            try:
+                receipt = job.lookup_manual(request_id)
+            except Exception:
+                self._reply(503, b'{"error":"receipt_unavailable"}', "application/json")
+                return
+            self._reply(200 if receipt else 404, json.dumps(receipt or {"error": "not_found"}).encode(), "application/json")
             return
         if self.path in WORKFLOW_UI_ASSETS:
             # BaseHTTPRequestHandler collapses leading // before dispatch.
@@ -1632,6 +1692,13 @@ class Handler(BaseHTTPRequestHandler):
                 store.nextcloud_status() if store else
                 {"error":"nextcloud_setup_disabled"}).encode(), "application/json")
             return
+        if self.path in _SCHEDULE_SETTINGS:
+            service = getattr(self.server, _SCHEDULE_SETTINGS[self.path] + "_settings")
+            if service is None or self.requestline.split()[1] != self.path:
+                self._reply(404, b"Not found")
+            else:
+                self._note_settings(service.read)
+            return
         if self.path == "/api/v1/daily/connections":
             setup = self.server.daily_setup
             self._reply(200 if setup else 503,
@@ -1728,7 +1795,21 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, data, "application/json; charset=utf-8")
             return
         if self.path == "/":
-            self._reply(200, HTML.encode("utf-8"), "text/html; charset=utf-8")
+            page = HTML
+            if schedules:
+                assets = files("obsidian_automation").joinpath("webui_design_v1")
+                page = page.replace("<!-- note-schedule-settings-script -->", '<script defer src="/static/note-schedule-settings.js"></script>')
+                page = page.replace("<!-- note-settings-panels -->", "\n".join(
+                    assets.joinpath(name + "_settings.html").read_text(encoding="utf-8") for name in schedules))
+            if self.server.periodic_preview is not None:
+                fragment = files("obsidian_automation").joinpath("webui_design_v1", "periodic_preview.html")
+                page = page.replace("<!-- periodic-preview-panel -->", fragment.read_text(encoding="utf-8"))
+            if panels:
+                assets = files("obsidian_automation").joinpath("webui_design_v1")
+                fragments = [assets.joinpath(name + "_run_once.html").read_text(encoding="utf-8") for name in panels]
+                page = page.replace("<!-- note-run-once-script -->", '<script defer src="/static/note-run-once.js"></script>')
+                page = page.replace("<!-- note-run-once-panels -->", "\n".join(fragments))
+            self._reply(200, page.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/static/style.css":
             self._reply(200, CSS.encode("utf-8"), "text/css; charset=utf-8")
         elif self.path == "/static/app.js":
@@ -1746,6 +1827,22 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(405, b"Method not allowed")
             return
         self.do_GET()
+
+    def _note_settings(self, action, *args):
+        """Only a fixed note controller produces this redacted settings/receipt DTO."""
+        try:
+            body = json.dumps(action(*args), separators=(",", ":")).encode("utf-8")
+        except SettingsConflict as err:
+            reason = str(err)
+            if reason not in ("jobs_busy", "stale_settings", "rearm_required", "source_unavailable", "provider_unqualified"):
+                reason = "settings_conflict"
+            self._reply(409, json.dumps({"error": reason}).encode(), "application/json")
+            return
+        except Exception:
+            reason = _SCHEDULE_SETTINGS[self.path] + "_settings_unavailable"
+            self._reply(503, json.dumps({"error":reason}).encode(), "application/json")
+            return
+        self._reply(200, body, "application/json; charset=utf-8")
 
     def _vault_root_post(self, service) -> None:
         """#303 picker: listing/preview are read-only; enrollment, activation and
@@ -1847,7 +1944,25 @@ class Handler(BaseHTTPRequestHandler):
         if bindings is not None and self.path in VAULT_BINDINGS_POST_PATHS:
             self._vault_root_post(bindings)
             return
-        if self.path not in (
+        note_job = None
+        preview = None
+        settings = None
+        if self.path in _SCHEDULE_SETTINGS:
+            settings = getattr(self.server, _SCHEDULE_SETTINGS[self.path] + "_settings")
+            if settings is None or self.requestline.split()[1] != self.path:
+                self._reply(405, b"Method not allowed")
+                return
+        elif self.path == "/api/v1/periodic/previews":
+            preview = self.server.periodic_preview
+            if preview is None or self.requestline.split()[1] != self.path:
+                self._reply(405, b"Method not allowed")
+                return
+        elif self.path in _NOTE_POSTS:
+            note_job = getattr(self.server, _NOTE_POSTS[self.path])
+            if note_job is None or self.requestline.split()[1] != self.path:
+                self._reply(405, b"Method not allowed")
+                return
+        elif self.path not in (
             "/api/v1/operation-previews", "/api/v1/operations",
             "/api/v1/snapshot/settings", "/api/v1/snapshot/runs",
             "/api/v1/snapshot/connections",
@@ -1879,6 +1994,51 @@ class Handler(BaseHTTPRequestHandler):
         tokens = self.headers.get_all("X-Obsidian-CSRF", [])
         if len(tokens) != 1 or not self.server.preview_csrf.consume(tokens[0]):
             self._reply(403, b'{"error":"csrf_rejected"}', "application/json")
+            return
+        if settings is not None:
+            try:
+                request = parse_mode_request(self._read_bounded_json())
+            except (PreviewRequestRejected, ValueError):
+                reason = "invalid_" + _SCHEDULE_SETTINGS[self.path] + "_settings"
+                self._reply(400, json.dumps({"error":reason}).encode(), "application/json")
+                return
+            self._note_settings(settings.save, request)
+            return
+        if preview is not None:
+            try:
+                raw = self._read_bounded_json()
+                if len(raw) > 64 or json.loads(raw.decode("utf-8")) != {}:
+                    raise ValueError
+            except (ValueError, RecursionError):
+                self._reply(400, b'{"error":"invalid_request"}', "application/json")
+                return
+            try:
+                observation = preview.observe()
+            except Exception:
+                self._reply(503, b'{"error":"preview_unavailable"}', "application/json")
+                return
+            self._reply(200, json.dumps(observation).encode(), "application/json")
+            return
+        if note_job is not None:
+            try:
+                raw = self._read_bounded_json()
+                args = (parse_subscription_request(raw) if self.path == "/api/v1/subscriptions/runs"
+                        else (parse_request_body(raw, {"request_id"})["request_id"],))
+            except (ValueError, RecursionError):
+                self._reply(400, b'{"error":"invalid_request"}', "application/json")
+                return
+            try:
+                decision, receipt = note_job.submit_manual(*args)
+            except RequestConflict as err:
+                code = str(err)
+                safe = code if code in ("request_conflict", "jobs_busy", "receipt_capacity") else "request_conflict"
+                self._reply(409, json.dumps({"error": safe}).encode(), "application/json")
+                return
+            except Exception:
+                self._reply(503, b'{"error":"admission_unavailable"}', "application/json")
+                return
+            self._reply(202 if decision == "accepted" else 200, json.dumps({
+                "decision": decision, "receipt": receipt}).encode(), "application/json")
             return
         if self.path == "/api/v1/nextcloud/connections":
             store, snapshot_job, daily_job = (self.server.snapshot_setup,
@@ -2293,6 +2453,13 @@ def make_server(
     daily_setup: DailySetup | None = None,
     formatter_job: FormatterJob | None = None,
     b3_observer_job: B3ObserverJob | None = None,
+    periodic_settings=None,
+    recurring_settings=None,
+    subscription_settings=None,
+    subscription_run_once=None,
+    recurring_run_once=None,
+    periodic_run_once=None,
+    periodic_preview=None,
     vault_root_selection=None,
     vault_bindings_editor=None,
 ) -> ThreadingHTTPServer:
@@ -2330,6 +2497,16 @@ def make_server(
     server.daily_setup = daily_setup
     server.formatter_job = formatter_job
     server.b3_observer_job = b3_observer_job
+    server.periodic_settings = periodic_settings
+    server.recurring_settings = recurring_settings
+    server.subscription_settings = subscription_settings
+    server.subscription_run_once = (subscription_run_once if subscription_run_once is not None
+                                    and subscription_run_once.manual_enabled is True else None)
+    server.recurring_run_once = (recurring_run_once if recurring_run_once is not None
+                                 and recurring_run_once.manual_enabled is True else None)
+    server.periodic_run_once = (periodic_run_once if periodic_run_once is not None
+                                and periodic_run_once.manual_enabled is True else None)
+    server.periodic_preview = periodic_preview
     # #303 V1/C read-only picker: default OFF (None) and not enabled by main().
     server.vault_root_selection = vault_root_selection
     server.vault_bindings_editor = vault_bindings_editor

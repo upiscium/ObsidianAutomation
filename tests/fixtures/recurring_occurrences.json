@@ -1,0 +1,80 @@
+[
+  {
+    "name": "biweekly-explicit-monday-based-midweek-start",
+    "definition": {"type":"recurring-task","uid":"rct_week","title":"Selected weekdays","enabled":true,"frequency":"weekly","interval":2,"anchor":"2026-08-05","weekdays":[5,3,1],"lookahead_days":28},
+    "today": "2026-08-03",
+    "expected": ["2026-08-05","2026-08-07","2026-08-17","2026-08-19","2026-08-21","2026-08-31"]
+  },
+  {
+    "name": "biweekly-legacy-anchor-weekday",
+    "definition": {"type":"recurring-task","uid":"rct_legacy","title":"Anchor weekday only","enabled":true,"frequency":"weekly","interval":2,"anchor":"2026-08-05","lookahead_days":28},
+    "today": "2026-08-03",
+    "expected": ["2026-08-05","2026-08-19"]
+  },
+  {
+    "name": "pre-anchor-occurrences-excluded",
+    "definition": {"type":"recurring-task","uid":"rct_future","title":"After anchor","enabled":true,"frequency":"daily","anchor":"2024-02-03","lookahead_days":5},
+    "today": "2024-02-01",
+    "expected": ["2024-02-03","2024-02-04","2024-02-05","2024-02-06"]
+  },
+  {
+    "name": "monthly-31st-skips-short-months-leap-february",
+    "definition": {"type":"recurring-task","uid":"rct_month-31","title":"Month end date","enabled":true,"frequency":"monthly","anchor":"2024-01-31","lookahead_days":90},
+    "today": "2024-02-01",
+    "expected": ["2024-03-31"]
+  },
+  {
+    "name": "fifth-monday-skips-month-with-only-four",
+    "definition": {"type":"recurring-task","uid":"rct_fifth","title":"Fifth Monday","enabled":true,"frequency":"monthly","anchor":"2026-01-01","month_week":5,"month_weekday":1,"lookahead_days":90},
+    "today": "2026-01-01",
+    "expected": ["2026-03-30"]
+  },
+  {
+    "name": "last-monday-includes-four-and-five-monday-months",
+    "definition": {"type":"recurring-task","uid":"rct_last","title":"Last Monday","enabled":true,"frequency":"monthly","anchor":"2026-01-01","month_week":"last","month_weekday":1,"lookahead_days":90},
+    "today": "2026-01-01",
+    "expected": ["2026-01-26","2026-02-23","2026-03-30"]
+  },
+  {
+    "name": "lookahead-includes-today-and-end-but-not-day-after",
+    "definition": {"type":"recurring-task","uid":"rct_window","title":"Daily window","enabled":true,"frequency":"daily","anchor":"2024-06-01","lookahead_days":2},
+    "today": "2024-06-10",
+    "expected": ["2024-06-10","2024-06-11","2024-06-12"]
+  },
+  {
+    "name": "lookahead-zero-only-today",
+    "definition": {"type":"recurring-task","uid":"rct_zero","title":"Today only","enabled":true,"frequency":"daily","anchor":"2024-06-01","lookahead_days":0},
+    "today": "2024-06-10",
+    "expected": ["2024-06-10"]
+  },
+  {
+    "name": "disabled-has-no-occurrences",
+    "definition": {"type":"recurring-task","uid":"rct_off","title":"Disabled","enabled":false,"frequency":"daily","anchor":"2024-06-01"},
+    "today": "2024-06-10",
+    "expected": []
+  },
+  {
+    "name": "daily-interval-two",
+    "definition": {"type":"recurring-task","uid":"rct_daily","title":"Every other day","enabled":true,"frequency":"daily","anchor":"2024-06-01","interval":2},
+    "today": "2024-06-10",
+    "expected": ["2024-06-11","2024-06-13","2024-06-15","2024-06-17"]
+  },
+  {
+    "name": "lookahead-90-includes-occurrence-on-last-day",
+    "definition": {"type":"recurring-task","uid":"rct_ninety","title":"Window limit","enabled":true,"frequency":"daily","interval":90,"anchor":"2024-03-01","lookahead_days":90},
+    "today": "2024-03-01",
+    "expected": ["2024-03-01","2024-05-30"]
+  },
+  {
+    "name": "lookahead-89-excludes-same-next-occurrence",
+    "definition": {"type":"recurring-task","uid":"rct_short","title":"Before window limit","enabled":true,"frequency":"daily","interval":90,"anchor":"2024-03-01","lookahead_days":89},
+    "today": "2024-03-01",
+    "expected": ["2024-03-01"]
+  },
+  {
+    "name": "interval-months-cross-year-ignore-earlier-nth-in-anchor-month",
+    "definition": {"type":"recurring-task","uid":"rct_two-months","title":"Second Tuesday every two months","enabled":true,"frequency":"monthly","anchor":"2025-12-18","interval":2,"month_week":2,"month_weekday":2,"lookahead_days":90},
+    "today": "2025-12-01",
+    "expected": ["2026-02-10"]
+  }
+]

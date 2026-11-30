@@ -9,6 +9,7 @@ import stat
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
@@ -156,6 +157,14 @@ class RemoteDaily:
     content: bytes
     etag: str | None
     status_code: int
+
+
+@dataclass(frozen=True)
+class SectionPrecondition:
+    """Baseline from the optional, server-side Daily ensure (not a receipt)."""
+    etag: str
+    parent_etag: str
+    content_sha256: str | None
 
 
 @dataclass(frozen=True)
@@ -957,6 +966,7 @@ def _observe_daily(
     timeout: float,
     transport: HTTPTransport | None,
     remote_path: str | None = None,
+    if_match: str | None = None,
 ) -> RemoteDaily:
     try:
         target_url = build_target_url(
@@ -972,7 +982,7 @@ def _observe_daily(
             target_url=target_url,
             username=username,
             password=password,
-            headers={"Accept": "text/markdown"},
+            headers={"Accept": "text/markdown", **({"If-Match": if_match} if if_match is not None else {})},
             body=None,
             timeout=timeout,
             response_limit=MAX_DAILY_BYTES,
@@ -1041,6 +1051,7 @@ def _apply_project_progress_section(
     timeout: float = 30.0,
     transport: HTTPTransport | None = None,
     remote_path: str | None = None,
+    precondition: SectionPrecondition | None = None,
 ) -> tuple[str, bytes, bytes]:
     """``remote_path`` is the server path of ``projection.target_path`` when
     the Daily role is mapped (#584); the projection keeps the logical path."""
@@ -1053,6 +1064,8 @@ def _apply_project_progress_section(
             "timeout must be in (0, 600] seconds"
         )
 
+    if precondition is not None and transport is None:
+        transport = partial(_real_http_request, require_complete_get=True)
     before = _observe_daily(
         projection=projection,
         base_url=base_url,
@@ -1061,7 +1074,12 @@ def _apply_project_progress_section(
         timeout=timeout,
         transport=transport,
         remote_path=remote_path,
+        if_match=precondition.etag if precondition is not None else None,
     )
+    if precondition is not None and (before.etag != precondition.etag or (
+            precondition.content_sha256 is not None
+            and hashlib.sha256(before.content).hexdigest() != precondition.content_sha256)):
+        raise DailyProgressConflict("Daily changed since periodic verification")
     disposition, desired = prepare_daily_update(
         projection,
         before.content,
@@ -1094,6 +1112,8 @@ def _apply_project_progress_section(
             password=password,
             headers={
                 "If-Match": etag,
+                **({"If": f"<{target_url.rpartition('/')[0]}/> ([{precondition.parent_etag}])"}
+                   if precondition is not None else {}),
                 "Content-Type": "text/markdown; charset=utf-8",
             },
             body=desired,

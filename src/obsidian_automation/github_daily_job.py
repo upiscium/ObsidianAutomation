@@ -41,6 +41,8 @@ _FAILURE_PAIRS = frozenset({
     ("publication", "outcome_unconfirmed"),
     # #584: the pin check right before the PUT refused; nothing was sent.
     ("publication", "vault_root_refused"),
+    ("publication", "daily_note_conflict"),
+    ("publication", "daily_note_unconfirmed"),
     ("publication", "invalid_publication_receipt"),
 })
 
@@ -109,6 +111,7 @@ class DailyJob:
         self.clock = clock
         self._lock = threading.RLock()
         self._worker: threading.Thread | None = None
+        self._publishing_run: str | None = None
 
     def __enter__(self):
         return self
@@ -262,6 +265,15 @@ class DailyJob:
             raise Invalid("publication_effect_inconsistent")
         return value["publication_outcome"]
 
+    def owns_publication(self) -> bool:
+        """True only inside the publisher of the sole admitted live B4 run."""
+        with self._lock:
+            if self._publishing_run is None or self._worker is not threading.current_thread():
+                return False
+            return self.db.execute(
+                "SELECT run_id,status FROM runs WHERE status IN ('queued','running') LIMIT 2"
+            ).fetchall() == [(self._publishing_run, "running")]
+
     def _execute(self, run_id: str) -> None:
         with self._lock:
             with self.db:
@@ -297,17 +309,27 @@ class DailyJob:
                 result = "preview_ready"
                 if self.publisher is not None:
                     try:
-                        output = self.publisher(data)
+                        # Admission is scoped to this worker's publisher call;
+                        # the fence independently checks worker identity and DB state.
+                        with self._lock:
+                            self._publishing_run = run_id
+                        try:
+                            output = self.publisher(data)
+                        finally:
+                            with self._lock:
+                                self._publishing_run = None
                     except DailyStageFailure as exc:
-                        # Only the trusted pre-PUT refusal is "no effect";
-                        # any other marker stays unconfirmed.
-                        pair = (getattr(exc, "stage", None), getattr(exc, "code", None))
-                        refused = pair == ("publication", "vault_root_refused")
+                        # A prerequisite failure prevents the *section* write;
+                        # a preceding create may already have had an effect.
+                        try:
+                            stage, code = exc.stage, exc.code
+                        except Exception:
+                            stage = code = None
                         result = "publish_failed"
-                        failure_stage, failure_code = (
-                            "publication",
-                            "vault_root_refused" if refused else "outcome_unconfirmed",
-                        )
+                        failure_stage, failure_code = "publication", "outcome_unconfirmed"
+                        if (type(stage) is str and stage == "publication" and type(code) is str
+                                and code in ("vault_root_refused", "daily_note_conflict", "daily_note_unconfirmed")):
+                            failure_code = code
                     except Exception:
                         # A remote write might have happened before the
                         # exception. Do not interpret this as "no effect".

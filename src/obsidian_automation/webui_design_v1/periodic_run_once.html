@@ -1,0 +1,12 @@
+<section class="manager-global-card" aria-labelledby="periodic-run-title">
+  <h3 id="periodic-run-title">Periodic Notes · 一度だけ実行</h3>
+  <p>サーバーが日本時間で対象日を決定します。日付は送信しません。日次・月次の結果は実行時点の履歴記録です。結果不明の場合は同じIDで照会してください。</p>
+  <label>リクエストID (32桁の小文字16進数) <input id="periodic-request-id" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  <button id="periodic-generate-id" type="button">IDを生成</button>
+  <p id="periodic-visible-id">リクエストID: 未設定</p>
+  <button id="periodic-run" type="button" disabled>Run Once · 実行</button>
+  <button id="periodic-lookup" type="button" disabled>同じIDで結果を照会</button>
+  <button id="periodic-new-operation" type="button" disabled>別の操作を準備</button>
+  <p id="periodic-run-status" role="status" aria-live="polite">未実行</p>
+</section>
+<script defer src="/static/periodic-run-once.js"></script>

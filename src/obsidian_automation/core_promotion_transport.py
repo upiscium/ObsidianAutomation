@@ -179,6 +179,7 @@ def _real_http_request(
     body: bytes | None = None,
     timeout: float = 30.0,
     response_limit: int = MAX_REMOTE_RESPONSE_BYTES,
+    require_complete_get: bool = False,
 ) -> HTTPResponse:
     parsed = urlsplit(target_url)
     auth = _authorization(username, password)
@@ -192,6 +193,15 @@ def _real_http_request(
         raw = response.read(response_limit + 1)
         status = response.status
         etag = response.getheader("ETag") or response.getheader("OC-ETag")
+        if require_complete_get and method == "GET" and status == 200:
+            # read(n) can return a syntactically usable prefix on premature
+            # EOF. A section writer must not use that prefix as the whole note.
+            length = response.getheader("Content-Length")
+            if (response.getheader("Content-Encoding", "identity").lower() != "identity"
+                    or (length is None and not response.chunked)
+                    or (length is not None and (response.chunked or not length.isascii()
+                        or not length.isdecimal() or len(length) > 20 or int(length) != len(raw)))):
+                raise PromotionTransportError("incomplete or unsupported WebDAV GET framing")
     except OSError as exc:
         raise PromotionTransportNetworkError(
             f"WebDAV {method} request failed before a trustworthy response was obtained: {exc}"

@@ -1,0 +1,13 @@
+<section class="manager-global-card" aria-labelledby="recurring-settings-title">
+  <h3 id="recurring-settings-title">Recurring · 定期作成設定</h3>
+  <p>次の定期確認から使う設定です。試算は候補件数のみを表示し、Task を作成しません。Run Once とは別の設定です。</p>
+  <button id="recurring-settings-load" type="button">設定を読み込む</button>
+  <label for="recurring-settings-mode">動作</label>
+  <select id="recurring-settings-mode" disabled><option value="off">停止</option><option value="dry_run">試算のみ</option><option value="on">有効</option></select>
+  <label for="recurring-settings-anchor">基準時刻（日本時間）</label><input id="recurring-settings-anchor" type="time" disabled>
+  <label for="recurring-settings-interval">確認間隔（秒）</label><input id="recurring-settings-interval" type="number" min="60" max="86400" step="60" disabled>
+  <button id="recurring-settings-save" type="button" disabled>設定を保存</button>
+  <p id="recurring-settings-status" role="status" aria-live="polite">未読み込み</p>
+  <section aria-labelledby="recurring-settings-history-title"><h4 id="recurring-settings-history-title">実行履歴</h4><p id="recurring-settings-history">履歴は設定読み込み後に表示されます。</p></section>
+</section>
+<script defer src="/static/recurring-settings.js"></script>
