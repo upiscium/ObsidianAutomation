@@ -17,12 +17,19 @@ receive a stale successful status after a failed refresh.
 ## Scope
 
 - A mobile-responsive HTML/CSS/JavaScript page, loaded entirely from the Python stdlib HTTP server, with no CDN or externally loaded resources.
-- `GET /api/v1/status` returns only a bounded fixed registry of five systemd timer/oneshot pairs, their sanitized schedule state, last observed execution result, and coarse health:
+- `GET /api/v1/status` returns a bounded fixed registry of five systemd timer/oneshot pairs, their sanitized schedule state, last observed execution result, and coarse health:
   - `obsidian-ai-vault-pull.timer` → `obsidian-ai-vault-pull.service`
   - `obsidian-pre-review.timer` → `obsidian-pre-review-status.service`
   - `obsidian-github-sync.timer` → `obsidian-github-compactor.service`
   - `obsidian-github-daily-progress.timer` → `obsidian-github-daily-apply.service`
   - `obsidian-core-promotion.timer` → `obsidian-core-promotion.service`
+- The [GitHub Pipeline panel](github-pipeline-status.md) in the same response
+  separates the Compactor exit, the historical B3 Writer pair and the last
+  independently verified public `main` match. The Dashboard reads the local
+  public-ref history only with `--github-publication-status`; unavailable
+  evidence is not a verified success. The same panel lists the attached
+  B4 Daily Job's recent runs separately, including failures on dates for
+  which a different run subsequently published.
 - The same status response includes an `ai_pipeline` aggregate sourced exclusively from the pre-existing **non-authoritative** `/var/lib/obsidian-ai/state/02-Orchestration/status/pre-review-status.json` projection. It exposes only schema-validated health, Human Review queue count, separate operational-failure and deterministic-rejection counts, Backpressure and reminder flags.
 - Freshness is explicit: projection age under 15 minutes is `fresh`; older data is `stale` and its old review/error counts are **not** presented as current. A missing, malformed, overlarge, symlinked or unreadable file is `unavailable` (never healthy). Far-future timestamps are `invalid`; minor clock skew up to 60 seconds is clamped to zero age.
 - `GET /`, `GET /static/style.css`, `GET /static/app.js`. All other paths return 404.
@@ -58,7 +65,10 @@ The test mocks do not establish actual production systemd health or correct mana
 
 ## Follow-up to complete #300
 
-1. AI `pre_review_status` read projection is implemented in this incremental branch; next integrate `mirror_status` and a **dedicated durable GitHub pipeline read model** for independently proven last-success/failure and reasons. The existing systemd display only provides a latest attempt; do not call it a verified remote state or invent a history from it.
+1. The AI `pre_review_status` and bounded #316 stage history are present.
+   `mirror_status` and a complete, correlated GitHub attempt/incident history
+   remain separate. The systemd display only provides a latest attempt; do
+   not call it a verified remote state or invent a history from it.
 2. Unify the service registry with runtime/provisioning logic instead of maintaining duplicate lists long-term (current prototype duplicates known names deliberately to prevent dynamic command injection).
 3. Add a narrowly scoped local operation broker for approved `pause`, `resume`, `run_once` with idempotency, lock and persistent audit, and do not bypass #294 deployment stage/activate or #309 exact-bound automatic rejection cleanup.
 4. Confirm trustworthy origin when opened from a private WireGuard-connected phone and add real deployment-unit hardening; never silently expand the host bind address.

@@ -6,7 +6,7 @@ come from read-only SnapshotJob SQLite, never from caller-constructed JSON.
 from __future__ import annotations
 
 import fcntl
-import json
+import math
 import os
 import re
 import sqlite3
@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import local_publication_preview as lp
+from .local_publication_preview import readback_candidate as _readback
 
 _RUN_ID = re.compile(r"[a-f0-9]{32}\Z")
 _MARKER = "OA511-P2-ISOLATED-FIXTURE-v1\n"
@@ -135,9 +136,12 @@ def read_verified_b2_run(
                 "SELECT generation FROM connection_binding WHERE id=1"
             ).fetchone()
             latest = conn.execute(
-                "SELECT run_id,trigger,status,stage,remote_ref,completed "
+                "SELECT run_id,trigger,status,stage,remote_ref,created,completed "
                 "FROM runs ORDER BY created DESC,rowid DESC LIMIT 1"
             ).fetchone()
+            # B2 has a single owner and inserts each admission once. A clock
+            # rollback must not make an older run eligible to publish again.
+            last_admitted = conn.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         finally:
             conn.close()
     except (sqlite3.Error, OSError, ValueError) as exc:
@@ -148,13 +152,14 @@ def read_verified_b2_run(
         or binding != (connection_generation,)
     ):
         raise DeliveryError("b2_binding_unverified")
-    if latest is None or latest[0] != run_id:
+    if latest is None or latest[0] != run_id or last_admitted != (run_id,):
         raise DeliveryError("b2_not_latest")
     if (
         latest[1] not in {"scheduled", "manual"}
         or latest[2] not in {"saved", "no_changes"}
         or latest[3] != "verify"
-        or not isinstance(latest[5], (int, float))
+        or not all(type(t) in (int, float) and math.isfinite(t) for t in latest[5:])
+        or not 0 <= latest[5] <= latest[6]
     ):
         raise DeliveryError("b2_run_not_verified")
     try:
@@ -164,32 +169,10 @@ def read_verified_b2_run(
     return lp.SnapshotEvidence(latest[2], latest[3], latest[4], "verified")
 
 
-def _readback(
-    url: str, *, state: Path, env: dict[str, str], before: str,
-    candidate: str, local_core: Path,
-) -> bool:
-    """Fresh independent fetch; confirm exact ref, commit ancestry and tree."""
-    with tempfile.TemporaryDirectory(prefix=".independent-readback-", dir=state) as temp:
-        target = Path(temp) / "core.git"
-        lp._git(["clone", "--quiet", "--bare", "--no-tags", "--single-branch",
-                 "--branch", "main", url, str(target)], cwd=state, env=env)
-        if lp._git(["rev-parse", "refs/heads/main"], cwd=target, env=env) != candidate:
-            return False
-        parents = lp._git(
-            ["rev-list", "--parents", "-n", "1", candidate], cwd=target, env=env
-        ).split()
-        if parents != [candidate, before]:
-            return False
-        remote_tree = lp._git(
-            ["rev-parse", f"{candidate}^{{tree}}"], cwd=target, env=env
-        )
-        local_tree = lp._git(
-            ["rev-parse", f"{candidate}^{{tree}}"], cwd=local_core, env=env
-        )
-        return (
-            remote_tree == local_tree
-            and lp._remote_head(url, env=env, cwd=state) == candidate
-        )
+def _check_current_b2(config: FixtureDeliveryConfig, evidence: lp.SnapshotEvidence) -> None:
+    if read_verified_b2_run(config.b2_state, run_id=config.b2_run_id,
+                            connection_generation=config.b2_connection_generation) != evidence:
+        raise DeliveryError("b2_changed_before_delivery")
 
 
 def _write(path: Path, fields: dict[str, object]) -> None:
@@ -197,35 +180,28 @@ def _write(path: Path, fields: dict[str, object]) -> None:
 
 
 def _load_record(path: Path) -> dict[str, object]:
-    if path.is_symlink() or not path.is_file():
-        raise DeliveryError("invalid_delivery_receipt")
     try:
-        raw = path.read_bytes()
-        if len(raw) > 4096:
-            raise ValueError("oversized")
-        obj = json.loads(raw)
-    except (OSError, ValueError, TypeError) as exc:
-        raise DeliveryError("invalid_delivery_receipt") from exc
-    if not isinstance(obj, dict):
-        raise DeliveryError("invalid_delivery_receipt")
-    return obj
+        return lp._read_receipt(path)
+    except lp.PreviewError:
+        raise DeliveryError("invalid_delivery_receipt") from None
 
 
 def _bound_fields(
     *, config: FixtureDeliveryConfig, evidence: lp.SnapshotEvidence,
-    run_key: str, before: str, candidate: str | None, policy: str,
+    run_key: object, before: object, candidate: object, policy: str,
 ) -> dict[str, object]:
-    return {
-        "version": _REVISION,
-        "run_id": config.b2_run_id,
-        "connection_generation": config.b2_connection_generation,
-        "source_sha": lp._sha(evidence.remote_ref),
-        "core_before_sha": lp._sha(before),
-        "candidate_sha": lp._sha(candidate) if candidate else None,
-        "run_key": run_key,
-        "policy_sha256": policy,
-        "publisher_revision": lp._sha(config.preview.publisher_revision),
-    }
+    """Join the B2 authority to the recorded P1 plan, not just a SHA-shaped string."""
+    try:
+        inputs = lp._preview_inputs(lp._sha(evidence.remote_ref), lp._sha(before),
+                                    policy, lp._sha(config.preview.publisher_revision))
+        receipt = config.preview.state_dir / "receipts" / f"{inputs['run_key']}.json"
+        prepared = lp._recorded_candidate(receipt, inputs)
+    except lp.PreviewError:
+        raise DeliveryError("invalid_delivery_receipt") from None
+    if run_key != inputs["run_key"] or candidate != prepared:
+        raise DeliveryError("invalid_delivery_receipt")
+    return {**inputs, "candidate_sha": prepared, "version": _REVISION, "run_id": config.b2_run_id,
+            "connection_generation": config.b2_connection_generation}
 
 
 def _result_from(fields: dict[str, object], status: str) -> DeliveryResult:
@@ -236,31 +212,15 @@ def _result_from(fields: dict[str, object], status: str) -> DeliveryResult:
     )
 
 
-def _same_authority(
-    fields: dict[str, object],
-    config: FixtureDeliveryConfig,
-    evidence: lp.SnapshotEvidence,
-) -> None:
-    if (
-        fields.get("version") != _REVISION
-        or fields.get("run_id") != config.b2_run_id
-        or fields.get("source_sha") != evidence.remote_ref
-        or fields.get("connection_generation") != config.b2_connection_generation
-        or fields.get("publisher_revision") != config.preview.publisher_revision
-        or fields.get("policy_sha256") != lp._policy_sha(config.preview.policy_path)
-        or not isinstance(fields.get("run_key"), str)
-        or not re.fullmatch(r"[a-f0-9]{64}", fields["run_key"])
-        or not isinstance(fields.get("core_before_sha"), str)
-        or (fields.get("candidate_sha") is not None
-            and not isinstance(fields.get("candidate_sha"), str))
-    ):
-        raise DeliveryError("delivery_authority_changed")
-    try:
-        lp._sha(fields["core_before_sha"])
-        if fields["candidate_sha"] is not None:
-            lp._sha(fields["candidate_sha"])
-    except lp.PreviewError as exc:
-        raise DeliveryError("invalid_delivery_receipt") from exc
+def _recorded_status(path: Path, fields: dict[str, object], allowed: tuple[str, ...]) -> str | None:
+    """An optional terminal record must describe this entire intent, except for status."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    record = _load_record(path)
+    status = record.pop("status", None)
+    if record != fields or type(status) is not str or status not in allowed:
+        raise DeliveryError("invalid_delivery_receipt")
+    return status
 
 
 def _result_saved(run_dir: Path, fields: dict[str, object], status: str) -> DeliveryResult:
@@ -276,51 +236,61 @@ def _reconcile_existing(
     env: dict[str, str], state: Path,
 ) -> DeliveryResult:
     """Reconcile an existing intent/receipt. Never resend an unknown push."""
+    # The first SQLite read precedes delivery.lock. Another run may already
+    # have completed its own publication of this exact candidate in between.
+    _check_current_b2(config, evidence)
     if run_dir.is_symlink() or not run_dir.is_dir():
         raise DeliveryError("unsafe_delivery_state")
     intent = _load_record(run_dir / "intent.json")
-    _same_authority(intent, config, evidence)
-    fields = dict(intent)
-    result_path = run_dir / "result.json"
-    reconcile_path = run_dir / "reconcile.json"
-    if reconcile_path.exists() or reconcile_path.is_symlink():
-        repaired = _load_record(reconcile_path)
-        _same_authority(repaired, config, evidence)
-        if repaired.get("status") != "reconciled_verified":
-            raise DeliveryError("invalid_delivery_receipt")
-        return _result_from(intent, "already_published_verified")
-    if result_path.exists() or result_path.is_symlink():
-        outcome = _load_record(result_path)
-        _same_authority(outcome, config, evidence)
-        status = outcome.get("status")
-        if status == "published_verified":
-            return _result_from(intent, "already_published_verified")
-        if status == "no_changes_verified":
-            return _result_from(intent, "already_no_changes_verified")
-        if status == "blocked_conflict":
-            return _result_from(intent, "blocked_conflict")
-        if status != "unknown":
-            raise DeliveryError("invalid_delivery_receipt")
+    policy = lp._policy_sha(config.preview.policy_path)
+    if (intent.get("run_id") != config.b2_run_id or intent.get("source_sha") != evidence.remote_ref
+            or intent.get("connection_generation") != config.b2_connection_generation
+            or intent.get("publisher_revision") != config.preview.publisher_revision
+            or intent.get("policy_sha256") != policy):
+        raise DeliveryError("delivery_authority_changed")
     candidate = intent.get("candidate_sha")
+    fields = _bound_fields(config=config, evidence=evidence, run_key=intent.get("run_key"),
+                           before=intent.get("core_before_sha"), candidate=candidate, policy=policy)
+    if intent != {**fields, "status": "started"}:
+        raise DeliveryError("invalid_delivery_receipt")
+    allowed = ("blocked_conflict", "no_changes_verified") if candidate is None else (
+        "blocked_conflict", "published_verified", "unknown")
+    status = _recorded_status(run_dir / "result.json", fields, allowed)
+    reconcile_path = run_dir / "reconcile.json"
+    if _recorded_status(reconcile_path, fields, ("reconciled_verified",)):
+        # Missing result is possible across a crash. A known terminal
+        # conflict, no-op or success is not the precursor of reconciliation.
+        if candidate is None or status not in (None, "unknown"):
+            raise DeliveryError("invalid_delivery_receipt")
+        return _result_from(fields, "already_published_verified")
+    if status == "published_verified":
+        return _result_from(fields, "already_published_verified")
+    if status == "no_changes_verified":
+        return _result_from(fields, "already_no_changes_verified")
+    if status == "blocked_conflict":
+        return _result_from(fields, status)
     if candidate is None:
-        return _result_from(intent, "unknown")
-    core = config.preview.state_dir / "runs" / str(intent["run_key"]) / "core"
-    if core.is_symlink() or not (core / ".git").is_dir():
-        return _result_from(intent, "unknown")
+        return _result_from(fields, "unknown")
+    runs = state / "runs"
+    plan = runs / str(fields["run_key"])
+    core = plan / "core"
+    if any(p.is_symlink() for p in (runs, plan, core, core / ".git")) or not (core / ".git").is_dir():
+        return _result_from(fields, "unknown")
     # After a possible send, only an independent fetched exact ref/tree
-    # can turn an unknown outcome into a verified effect.
+    # can attest a later match of this intent, not who caused it.
     try:
         verified = _readback(
             config.preview.core_url, state=state, env=env,
-            before=str(intent["core_before_sha"]),
+            before=str(fields["core_before_sha"]),
             candidate=str(candidate), local_core=core,
         )
     except (lp.PreviewError, OSError):
         verified = False
     if not verified:
-        return _result_from(intent, "unknown")
-    _write(reconcile_path, {**intent, "status": "reconciled_verified"})
-    return _result_from(intent, "reconciled_verified")
+        return _result_from(fields, "unknown")
+    _check_current_b2(config, evidence)
+    _write(reconcile_path, {**fields, "status": "reconciled_verified"})
+    return _result_from(fields, "reconciled_verified")
 
 
 def deliver_disposable_fixture(config: FixtureDeliveryConfig) -> DeliveryResult:
@@ -379,24 +349,18 @@ def deliver_disposable_fixture(config: FixtureDeliveryConfig) -> DeliveryResult:
             lp._assert_projection_converged(source, core, policy_file)
             # P1 validation may take time. Re-admit the latest B2 run and its
             # connection generation immediately before any potential write.
-            refreshed = read_verified_b2_run(
-                config.b2_state, run_id=config.b2_run_id,
-                connection_generation=config.b2_connection_generation,
-            )
-            if refreshed != evidence:
-                raise DeliveryError("b2_changed_before_delivery")
+            _check_current_b2(config, evidence)
             if lp._policy_sha(config.preview.policy_path) != preview.policy_sha256:
                 raise DeliveryError("policy_changed_before_delivery")
+            fields = _bound_fields(
+                config=config, evidence=evidence, run_key=preview.run_key,
+                before=before, candidate=candidate, policy=preview.policy_sha256,
+            )
             # Durable authority and intent are written BEFORE any write effect.
             try:
                 run_dir.mkdir(mode=0o700)
             except FileExistsError as exc:
                 raise DeliveryError("unreconciled_delivery") from exc
-            fields = _bound_fields(
-                config=config, evidence=evidence, run_key=preview.run_key,
-                before=before, candidate=candidate,
-                policy=preview.policy_sha256,
-            )
             _write(run_dir / "intent.json", {**fields, "status": "started"})
             if (
                 lp._remote_head(config.preview.source_url, env=env, cwd=state)
@@ -405,6 +369,9 @@ def deliver_disposable_fixture(config: FixtureDeliveryConfig) -> DeliveryResult:
                 != before
             ):
                 return _result_saved(run_dir, fields, "blocked_conflict")
+            # Reading the two refs is not atomic with the Snapshot Job's
+            # admission. Don't dispatch if a newer run is already visible.
+            _check_current_b2(config, evidence)
             if candidate is None:
                 return _result_saved(run_dir, fields, "no_changes_verified")
             # This is a fixture ONLY: no "+" refspec, no --force, no automatic

@@ -90,6 +90,14 @@ The workflow requests the routing label as:
 runs-on: obsidian-publisher
 ```
 
+`OBSIDIAN_RECORD_PUBLIC_REF=true` optionally records a credential-free
+readback of public `main`. The sender still makes at most one non-force
+push. The observer distinguishes a match at read time, an up-to-date send,
+and a fast-forward accepted for **this repository/run/attempt**. Without
+that identity and matching dispatch evidence it cannot verify a run's
+update. See the [public-run receipt and v1 compatibility contract](github-pipeline-status.md#when-a-ref-match-belongs-to-this-publisher-attempt).
+No run identifier or additional ref is published to ObsidianCore.
+
 Use the Gitea instance LAN address when registering the runner; do not use `localhost`
 or `127.0.0.1` unless Gitea itself runs inside the same LXC.
 
@@ -185,6 +193,12 @@ On each push to `ObsidianVault/main`:
 10. If there is neither a projection diff nor an acknowledgement to record, no commit is created.
 11. If validation succeeds and a commit is required, the helper creates exactly one local generated projection/acknowledgement commit.
 12. The workflow pushes that commit to `ObsidianCore/main`.
+
+An optional [#316 public ref check](github-pipeline-status.md#when-a-public-match-can-be-recorded)
+can record what an independent reader saw after that decision. It is off
+by default, does not retry, and never changes the original push exit code.
+The runner and Dashboard file permissions/host boundary are not provisioned
+by this workflow.
 
 The existing GitHub Actions validation on `ObsidianCore` remains a second independent
 post-push check.

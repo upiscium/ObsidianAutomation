@@ -11,6 +11,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,8 +60,8 @@ class PreviewResult:
     policy_sha256: str
 
 
-def _sha(value: str | None) -> str:
-    if not isinstance(value, str) or not _SHA.fullmatch(value):
+def _sha(value: object) -> str:
+    if not isinstance(value, str) or not _SHA.fullmatch(value) or value == "0" * 40:
         raise PreviewError("invalid_sha")
     return value
 
@@ -145,6 +146,25 @@ def _remote_head(url: str, *, env: dict[str, str], cwd: Path) -> str:
     return _sha(fields[0])
 
 
+def readback_candidate(
+    url: str, *, state: Path, env: dict[str, str], before: str,
+    candidate: str, local_core: Path,
+) -> bool:
+    """The existing #511 independent ref/parent/tree proof. GET/fetch only; no checkout or push."""
+    with tempfile.TemporaryDirectory(prefix=".independent-readback-", dir=state) as temp:
+        target = Path(temp) / "core.git"
+        _git(["clone", "--quiet", "--bare", "--no-tags", "--single-branch", "--depth=2",
+              "--branch", "main", url, str(target)], cwd=state, env=env)
+        if _git(["rev-parse", _MAIN], cwd=target, env=env) != candidate:
+            return False
+        parents = _git(["rev-list", "--parents", "-n", "1", candidate], cwd=target, env=env).split()
+        if parents != [candidate, before]:
+            return False
+        tree = _sha(_git(["rev-parse", f"{candidate}^{{tree}}"], cwd=target, env=env))
+        return (tree == _git(["rev-parse", f"{candidate}^{{tree}}"], cwd=local_core, env=env)
+                and _remote_head(url, env=env, cwd=state) == candidate)
+
+
 def _clone_exact(
     url: str, destination: Path, sha: str, *, env: dict[str, str], cwd: Path
 ) -> None:
@@ -179,6 +199,14 @@ def _policy_sha(path: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _preview_inputs(source: str, core: str, policy: str, revision: str) -> dict:
+    """The existing v1 cache identity. Multiple B2 runs may share these inputs."""
+    bound = {"version": _VERSION, "source": source, "core": core, "policy": policy, "revision": revision}
+    key = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+    return {"version": _VERSION, "run_key": key, "source_sha": source, "core_before_sha": core,
+            "policy_sha256": policy, "publisher_revision": revision}
+
+
 def _private_dir(path: Path) -> None:
     if path.is_symlink():
         raise PreviewError("unsafe_state")
@@ -207,10 +235,42 @@ def _freeze_policy(source: Path, target: Path, digest: str) -> None:
         os.fsync(handle.fileno())
 
 
+def _receipt_bytes(value: dict[str, object]) -> bytes:
+    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def _read_receipt(path: Path) -> dict[str, object]:
+    """Read one of our own immutable v1 records, not an arbitrary JSON document."""
+    try:
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                st = os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid()
+                        or stat.S_IMODE(st.st_mode) != 0o600 or not 0 < st.st_size <= 4096):
+                    raise ValueError
+                raw = os.read(fd, 4097)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+        if len(raw) != st.st_size:
+            raise ValueError
+        obj = json.loads(raw)
+        # The recorder's canonical encoding cannot contain duplicate fields.
+        # bool / float would compare equal to an integer version in dicts.
+        if type(obj) is not dict or type(obj.get("version")) is not int or _receipt_bytes(obj) != raw:
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        raise PreviewError("invalid_existing_receipt") from None
+    return obj
+
+
 def _atomic_receipt(path: Path, value: dict[str, object]) -> None:
     if path.exists() or path.is_symlink():
         raise PreviewError("receipt_exists")
-    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    raw = _receipt_bytes(value)
     fd, name = tempfile.mkstemp(prefix=".receipt-", dir=path.parent)
     temp = Path(name)
     try:
@@ -313,38 +373,27 @@ def _assert_projection_converged(source: Path, core: Path, policy_path: Path) ->
         raise PreviewError("candidate_source_diverged")
 
 
-def _cached(
-    path: Path, run_dir: Path, *, source: str, core: str,
-    policy: str, revision: str, key: str, env: dict[str, str],
-) -> PreviewResult:
-    if path.is_symlink():
+def _recorded_candidate(path: Path, inputs: dict) -> str | None:
+    """The plan receipt is distinct from both a B2 run and a delivery result."""
+    record = _read_receipt(path)
+    candidate = record.get("candidate_sha")
+    status = "no_changes" if candidate is None else "candidate_prepared"
+    if (record != {**inputs, "candidate_sha": candidate, "status": status}
+            or candidate == inputs["core_before_sha"]):
         raise PreviewError("invalid_existing_receipt")
-    try:
-        raw = path.read_bytes()
-        if len(raw) > 4096:
-            raise ValueError("oversized")
-        record = json.loads(raw)
-    except (OSError, ValueError, TypeError) as exc:
-        raise PreviewError("invalid_existing_receipt") from exc
+    return None if candidate is None else _sha(candidate)
+
+
+def _cached(path: Path, run_dir: Path, inputs: dict, env: dict[str, str]) -> PreviewResult:
+    candidate = _recorded_candidate(path, inputs)
+    source, core, policy = inputs["source_sha"], inputs["core_before_sha"], inputs["policy_sha256"]
     if (
-        not isinstance(record, dict) or record.get("version") != _VERSION
-        or record.get("run_key") != key
-        or record.get("source_sha") != source
-        or record.get("core_before_sha") != core
-        or record.get("policy_sha256") != policy
-        or record.get("publisher_revision") != revision
-        or record.get("status") not in {"candidate_prepared", "no_changes"}
-        or not run_dir.is_dir()
+        not run_dir.is_dir()
         or not (run_dir / "core" / ".git").is_dir()
         or (run_dir / "core" / ".git").is_symlink()
         or not (run_dir / "source" / ".git").is_dir()
         or (run_dir / "source" / ".git").is_symlink()
     ):
-        raise PreviewError("invalid_existing_receipt")
-    candidate = record.get("candidate_sha")
-    if candidate is not None:
-        _sha(candidate)
-    if bool(candidate) != (record["status"] == "candidate_prepared"):
         raise PreviewError("invalid_existing_receipt")
     source_dir = run_dir / "source"
     core_dir = run_dir / "core"
@@ -359,7 +408,7 @@ def _cached(
         _assert_projection_converged(source_dir, core_dir, run_dir / "policy.toml")
     except (PreviewError, OSError) as exc:
         raise PreviewError("invalid_existing_receipt") from exc
-    return PreviewResult("already_prepared", key, source, core, candidate, policy)
+    return PreviewResult("already_prepared", inputs["run_key"], source, core, candidate, policy)
 
 
 def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> PreviewResult:
@@ -394,16 +443,12 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
             if _remote_head(config.source_url, env=env, cwd=state) != source_sha:
                 raise PreviewError("snapshot_ref_mismatch")
             core_sha = _remote_head(config.core_url, env=env, cwd=state)
-            bound = {
-                "version": _VERSION, "source": source_sha,
-                "core": core_sha, "policy": policy, "revision": revision,
-            }
-            key = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+            inputs = _preview_inputs(source_sha, core_sha, policy, revision)
+            key = inputs["run_key"]
             receipt = state / "receipts" / f"{key}.json"
             run_dir = state / "runs" / key
             if receipt.exists() or receipt.is_symlink():
-                return _cached(receipt, run_dir, source=source_sha, core=core_sha,
-                               policy=policy, revision=revision, key=key, env=env)
+                return _cached(receipt, run_dir, inputs, env)
             if run_dir.exists() or run_dir.is_symlink():
                 raise PreviewError("unreconciled_prior_run")
             try:
@@ -414,11 +459,7 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
                 raise PreviewError("unreconciled_prior_run") from exc
             except OSError as exc:
                 raise PreviewError("unsafe_state") from exc
-            _atomic_receipt(run_dir / "intent.json", {
-                "version": _VERSION, "run_key": key, "state": "started",
-                "source_sha": source_sha, "core_before_sha": core_sha,
-                "policy_sha256": policy, "publisher_revision": revision,
-            })
+            _atomic_receipt(run_dir / "intent.json", {**inputs, "state": "started"})
             try:
                 frozen_policy = run_dir / "policy.toml"
                 _freeze_policy(config.policy_path, frozen_policy, policy)
@@ -444,20 +485,10 @@ def prepare_local_preview(evidence: SnapshotEvidence, config: PreviewConfig) -> 
                 if _remote_head(config.core_url, env=env, cwd=state) != core_sha:
                     raise PreviewError("core_moved_after_preview")
                 status = "candidate_prepared" if candidate else "no_changes"
-                _atomic_receipt(receipt, {
-                    "version": _VERSION, "run_key": key, "status": status,
-                    "source_sha": source_sha, "core_before_sha": core_sha,
-                    "candidate_sha": candidate, "policy_sha256": policy,
-                    "publisher_revision": revision,
-                })
+                _atomic_receipt(receipt, {**inputs, "candidate_sha": candidate, "status": status})
                 return PreviewResult(status, key, source_sha, core_sha, candidate, policy)
             except PreviewError as exc:
-                _atomic_receipt(run_dir / "failure.json", {
-                    "version": _VERSION, "run_key": key,
-                    "status": "failed", "reason": exc.reason,
-                    "source_sha": source_sha, "core_before_sha": core_sha,
-                    "policy_sha256": policy, "publisher_revision": revision,
-                })
+                _atomic_receipt(run_dir / "failure.json", {**inputs, "status": "failed", "reason": exc.reason})
                 raise
     finally:
         os.close(fd)

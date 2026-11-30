@@ -6,7 +6,7 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -57,6 +57,7 @@ class HTTPResponse:
     status: int
     body: bytes
     etag: str | None
+    complete: bool | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ def _real_http_request(
     body: bytes | None = None,
     timeout: float = 30.0,
     response_limit: int = MAX_REMOTE_RESPONSE_BYTES,
+    observe_framing: bool = False,
 ) -> HTTPResponse:
     parsed = urlsplit(target_url)
     auth = _authorization(username, password)
@@ -192,6 +194,14 @@ def _real_http_request(
         raw = response.read(response_limit + 1)
         status = response.status
         etag = response.getheader("ETag") or response.getheader("OC-ETag")
+        complete = None
+        if observe_framing:
+            # Passive metadata only. Missing/ambiguous framing is not proof of
+            # a complete representation; do not change the legacy I/O outcome.
+            length = response.getheader("Content-Length")
+            if length is not None and response.getheader("Transfer-Encoding") is None:
+                complete = (length.strip() == str(len(raw)) and response.getheader("Content-Range") is None
+                            and response.getheader("Content-Encoding") in (None, "identity"))
     except OSError as exc:
         raise PromotionTransportNetworkError(
             f"WebDAV {method} request failed before a trustworthy response was obtained: {exc}"
@@ -202,7 +212,7 @@ def _real_http_request(
         raise PromotionTransportError(
             f"WebDAV {method} response exceeds {response_limit} bytes"
         )
-    return HTTPResponse(status=status, body=raw, etag=etag)
+    return HTTPResponse(status=status, body=raw, etag=etag, complete=complete)
 
 
 def _observe_remote(

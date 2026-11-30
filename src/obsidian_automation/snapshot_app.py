@@ -141,6 +141,12 @@ def main() -> int:
     parser.add_argument("--config", type=Path, help="Legacy provisioned connection file")
     parser.add_argument("--state", type=Path, help="Fresh service-owned state directory")
     parser.add_argument("--port", type=int, default=8370)
+    parser.add_argument(
+        "--github-publication-status", action="store_true",
+        help="Opt in to reading the local GitHub publication history projection.",
+    )
+    parser.add_argument("--github-status-request-history", action="store_true",
+                        help="Opt in to reading recorded Project Status Writer request history.")
     parser.add_argument("--bind", default="127.0.0.1",
                         help="Explicit RFC1918/LAN IPv4 for a trusted private dashboard; "
                              "default is loopback")
@@ -264,8 +270,18 @@ def main() -> int:
         )
         if daily_setup is not None else nullcontext(None)
     )
+    publication_observer = lambda: None
+    if args.github_publication_status:
+        from .github_publication_status_file import read_publication_history
+        publication_observer = read_publication_history
+    request_history_observer = lambda: None
+    if args.github_status_request_history:
+        from .github_status_request_file import read_request_history
+        request_history_observer = read_request_history
     with make_server(port=args.port, bind_address=args.bind,
-                     snapshot_setup=store) as server, _job_context(
+                      publication_observer=publication_observer,
+                      request_history_observer=request_history_observer,
+                      snapshot_setup=store) as server, _job_context(
             state, runner, configured=c is not None,
             connection_generation=store.generation() if store else None) as job, daily_context as daily_job, formatter_context as formatter_job, b3_context as b3_job:
         server.snapshot_job = job

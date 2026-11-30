@@ -21,7 +21,11 @@ from .github_project_status_mutation import (
 )
 from .production_io import ProductionIOError, canonical_io_lock
 from .webdav_create import WebDAVCreateError, _read_password
+from . import github_status_request_witness as request_witness
 
+# The production unit's state root. Kept separate from the CLI so isolated
+# tests can substitute it without making arbitrary paths telemetry-eligible.
+EXPECTED_STATE_ROOT = Path("/var/lib/obsidian-github-pipeline")
 
 class ProjectStatusWorkerError(RuntimeError):
     """Raised when the local writer queue cannot be processed safely."""
@@ -141,6 +145,7 @@ def run_worker(
     username: str,
     password_file: Path,
     timeout: float = 30.0,
+    record_request_incidents: bool = False,
     stdout: TextIO = sys.stdout,
     stderr: TextIO = sys.stderr,
 ) -> int:
@@ -161,9 +166,8 @@ def run_worker(
 
     for request_path in requests:
         try:
-            proposal = parse_watcher_proposal(
-                _read_regular(request_path, label="Project status request")
-            )
+            raw = _read_regular(request_path, label="Project status request")
+            proposal = parse_watcher_proposal(raw)
             expected_name = f"{proposal.sha256}.github-status.json"
             if request_path.name != expected_name:
                 raise ProjectStatusWorkerError(
@@ -213,14 +217,26 @@ def run_worker(
 
             try:
                 with canonical_io_lock(state_root):
-                    result = apply_project_status(
-                        proposal,
-                        base_url=base_url,
-                        username=username,
-                        password=password,
-                        timeout=timeout,
-                    )
-                    data = persist_transport_result(result_path, result)
+                    witness = None
+                    if (record_request_incidents is True and state_root == EXPECTED_STATE_ROOT
+                            and request_dir == state_root/"25-Execution" and result_dir == state_root/"27-Transport"):
+                        witness = request_witness.Attempt.begin(proposal, raw, base_url=base_url, username=username)
+                    try:
+                        result = apply_project_status(
+                            proposal,
+                            base_url=base_url,
+                            username=username,
+                            password=password,
+                            timeout=timeout,
+                            **({"transport": witness} if witness is not None else {}),
+                        )
+                        data = persist_transport_result(result_path, result)
+                    except Exception as exc:
+                        if witness is not None:
+                            witness.failed(exc)
+                        raise
+                    if witness is not None:
+                        witness.finished(proposal, result, data)
             except ProjectStatusMutationConflict as exc:
                 rejection = _persist_rejection(
                     result_dir,
@@ -323,6 +339,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--username", required=True)
     parser.add_argument("--password-file", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--record-request-incidents", action="store_true")
     return parser
 
 
@@ -337,6 +354,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             username=args.username,
             password_file=args.password_file,
             timeout=args.timeout,
+            record_request_incidents=args.record_request_incidents,
         )
     except (OSError, ProjectStatusWorkerError) as exc:
         print(f"github-project-status-worker: {exc}", file=sys.stderr)

@@ -46,6 +46,22 @@ jobs:
             tests/webui_design_v1.test.cjs \
             tests/webui_live_v1.test.cjs \
             tests/status_manager_b3_phase_status.test.cjs
+      - name: Verify public-ref status and request-specific recovery on the served home (#316)
+        if: matrix.python-version == '3.11'
+        timeout-minutes: 5
+        env:
+          OA316_CHROMIUM: google-chrome
+          GIT_ALLOW_PROTOCOL: file
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python -m pip install 'playwright==1.56.0'
+          python -m pytest -q -s --tb=short \
+            tests/test_316_publication_chain.py::test_served_home_separates_systemd_from_publication_and_drops_stale_ui \
+            tests/test_316_publication_run_wire.py::test_served_browser_shows_ref_match_not_another_runs_update \
+            tests/test_316_request_recovery_wire.py::test_served_home_keeps_failed_request_until_its_own_verified_retry \
+            tests/test_316_b4_history_wire.py::test_served_home_displays_both_b4_runs_not_a_day_level_recovery
 
   root-stage-fixtures:
     # These tests require euid=0 to exercise the real root-mode admission

@@ -32,6 +32,10 @@ from .admin_operation_web import (
 )
 from .admin_status import aggregate_status
 from .admin_ai_status import load_ai_health
+from .github_publication_status import project_publication
+from .github_sync_stage_status import project_writer_pair
+from .github_daily_history import daily_run_history
+from .github_status_request_history import project_request_history
 from .snapshot_job import SnapshotJob, Invalid as SnapshotInvalid
 from .snapshot_setup import validate_nextcloud, GITEA_FIELDS
 from .github_daily_job import DailyJob, Invalid as DailyInvalid
@@ -111,6 +115,26 @@ HTML = """<!doctype html>
       <p id="manager-summary" class="manager-summary" aria-live="polite">状態を確認しています…</p>
       <div id="manager-card-grid" class="manager-card-grid" aria-busy="true"></div>
       <p class="manager-legend"><span class="manager-legend-good">● 緑＝検証済み成功</span><span class="manager-legend-bad">● 赤＝確認済み失敗</span><span class="manager-legend-unknown">● グレー＝未確認・停止・未接続</span></p>
+      <section class="manager-global-card" aria-labelledby="github-publication-title" aria-live="polite">
+        <h3 id="github-publication-title">GitHub Pipeline · 実行と反映の記録</h3>
+        <p>systemd の終了、Vault への書込み、GitHub への公開は別々に確認します。</p>
+        <p id="github-publication-systemd">GitHub Sync の systemd 実行: 未確認</p>
+        <p id="github-pair-verified">Project / Overview の Vault 読戻し: 未確認</p>
+        <p id="github-publication-latest">GitHub 公開 main の直近の照合: 未確認</p>
+        <p id="github-publication-verified">GitHub 公開 main の最後の ref 一致: 未確認</p>
+        <p id="github-publication-run">最後に照合した公開実行の更新: 未確認</p>
+        <p id="github-publication-run-verified">GitHub 公開 main の最後の検証済み更新: 未確認</p>
+        <p>パイプライン全体の最終成功・再試行・障害の解消は未確認です。過去の一致は現在の状態を保証しません。</p>
+        <h4>B4 Daily の実行履歴（受付の新しい順・最大16件）</h4>
+        <p id="github-daily-history-state" role="status" aria-live="polite">未確認</p>
+        <ul id="github-daily-history-list" aria-label="B4 Daily run履歴"><li>未確認</li></ul>
+      </section>
+      <section class="manager-global-card" aria-labelledby="github-request-title" aria-live="polite">
+        <h3 id="github-request-title">Project Status Writer（Vault 側）</h3>
+        <p id="github-request-status">未確認</p>
+        <h4>復旧を確認していない要求</h4><ul id="github-request-open"><li>未確認</li></ul>
+        <h4>同じ要求の読戻しで復旧を確認した履歴</h4><ul id="github-request-recovered"><li>未確認</li></ul>
+      </section>
     </section>
     <section id="manager-detail" aria-labelledby="manager-detail-title" hidden>
       <button id="manager-detail-back" class="manager-back" type="button">← サービス一覧に戻る</button>
@@ -528,6 +552,170 @@ function renderAi(p) {
     $("pipeline-details").append(
       metric(knownIncidents[incident.code], value(incident.affected))
     );
+  }
+}
+function githubStamp(at) {
+  if (typeof at !== "string" || at.length !== 27 ||
+      !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$/.test(at)) return null;
+  const d = new Date(at.slice(0,19)+"Z");
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0,19) === at.slice(0,19) ? at : null;
+}
+function githubDate(value) {
+  return typeof value === "string" && /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(value)
+    && githubStamp(value+"T00:00:00.000000Z") ? value : null;
+}
+function renderDailyHistory(history) {
+  const state = $("github-daily-history-state"), list = $("github-daily-history-list");
+  const unavailable = () => {
+    state.textContent = "B4 Daily履歴: 未確認";
+    list.replaceChildren(Object.assign(document.createElement("li"), {textContent:"未確認"}));
+  };
+  const labels = {
+    queued:"受付済み", running:"実行中", failed:"失敗", unconfirmed:"結果未確認",
+    preview_ready:"Preview生成済み（反映なし）", publish_failed:"Daily Noteへの反映失敗・結果未確認",
+    published:"Daily Note反映確認済み",
+  };
+  const outcomes = {
+    applied:"この実行の書込み後に読戻し一致",
+    recovered:"この実行のPUT応答は未確定、その後の読戻しで一致",
+    already_desired:"既に予定内容と一致（PUTなし）",
+  };
+  try {
+    if (!history || history.scope !== "b4_daily_runs"
+        || !["recent","truncated","unavailable"].includes(history.coverage)
+        || (history.runs !== null && (!Array.isArray(history.runs) || history.runs.length > 16))
+        || (history.coverage === "unavailable" ? history.runs !== null
+          : !Array.isArray(history.runs))) throw Error("invalid");
+    if (history.coverage === "unavailable") { unavailable(); return; }
+    if (history.coverage === "truncated" && history.runs.length !== 16) throw Error("invalid");
+    const seen = new Set();
+    const rows = history.runs.map(run => {
+      const created = githubStamp(run?.created_at);
+      const completed = run?.completed_at === null ? null : githubStamp(run?.completed_at);
+      if (!run || typeof run.run_id !== "string" || run.run_id.length !== 32
+          || !/^[a-f0-9]{32}$/.test(run.run_id) || seen.has(run.run_id)
+          || typeof run.status !== "string" || !Object.hasOwn(labels, run.status) || !created
+          || (["queued","running"].includes(run.status) ? run.completed_at !== null : !completed || completed < created)
+          || (["preview_ready","publish_failed","published"].includes(run.status)
+              ? !githubDate(run.date_jst) : run.date_jst !== null)
+          || (run.status === "published"
+              ? typeof run.publication_outcome !== "string" || !Object.hasOwn(outcomes,run.publication_outcome)
+              : run.publication_outcome !== null)) throw Error("invalid");
+      seen.add(run.run_id);
+      const li = document.createElement("li");
+      li.textContent = labels[run.status] + " · 実行ID " + run.run_id
+        + " · JST日付 " + (run.date_jst || "未確認")
+        + " · 受付 " + run.created_at
+        + (run.completed_at ? " · 完了 " + run.completed_at : "")
+        + (run.publication_outcome ? " · " + outcomes[run.publication_outcome] : "")
+        + (run.status === "publish_failed" ? "（効果なしとは限りません）" : "");
+      return li;
+    });
+    state.textContent = (history.coverage === "truncated" ? "直近16件のみ" : "実行ごとの記録")
+      + "。同じ日付でも、別の実行の成功は過去の失敗の復旧を意味しません。";
+    list.replaceChildren(...(rows.length ? rows : [
+      Object.assign(document.createElement("li"), {textContent:"記録なし（障害なしを意味しません）"})
+    ]));
+  } catch { unavailable(); }
+}
+function renderRequestHistory(request) {
+  const status = $("github-request-status"), open = $("github-request-open"), history = $("github-request-recovered");
+  const phases = {unresolved:"復旧未確認", retry_started:"同じ要求の再試行開始を観測", recovered:"同じ要求の読戻しで復旧",
+                  no_change:"変更なしで終了（書込みによる復旧は未確認）", rejected:"拒否を観測（復旧未確認）"};
+  const reasons = {failed:"処理失敗", cas_conflict:"条件付き書込みが競合（412）",
+                   authority_rejected:"書込み権限が拒否（401/403）", rejected:"要求拒否"};
+  const listItem = text => { const li = document.createElement("li"); li.textContent = text; return li; };
+  try {
+    const seen = githubStamp(request?.last_observed_at);
+    if (!seen || request.scope !== "project_status_request_in_vault"
+        || !["recorded_only","partial"].includes(request.coverage) || !["fresh","stale"].includes(request.freshness)
+        || !Array.isArray(request.unresolved) || !Array.isArray(request.recovered)
+        || request.unresolved.length + request.recovered.length > 32) throw Error("invalid");
+    const verified = githubStamp(request.last_verified_success_at);
+    if (request.last_verified_success_at !== null && (!verified || verified > seen)) throw Error("invalid");
+    const row = (item, closed) => {
+      if (!item || typeof item.phase !== "string" || !Object.hasOwn(phases,item.phase) ||
+          typeof item.reason !== "string" || !Object.hasOwn(reasons,item.reason) ||
+          (item.phase === "recovered") !== closed) throw Error("invalid");
+      const first = githubStamp(item.first_failed_at), last = githubStamp(item.last_failed_at);
+      const retry = githubStamp(item.last_retry_started_at), fixed = githubStamp(item.recovered_at);
+      if (!first || !last || first > last || last > seen ||
+          (item.last_retry_started_at !== null && (!retry || retry <= first || retry > seen)) ||
+          (closed ? !retry || !fixed || !verified || retry <= last || fixed < retry || fixed > verified
+                  : item.recovered_at !== null)) throw Error("invalid");
+      return listItem(phases[item.phase]+"（"+reasons[item.reason]+"） · 初回失敗 "+first+" · 直近失敗 "+last+
+                      (retry ? " · 再試行開始 "+retry : "")+(fixed ? " · 復旧確認 "+fixed : ""));
+    };
+    const active = request.unresolved.map(item=>row(item,false)), recovered = request.recovered.map(item=>row(item,true));
+    status.textContent = (request.coverage === "partial" ? "記録は一部のみ" : "観測した要求のみ")
+      +" · 最終観測 "+seen+(request.freshness === "stale" ? "（古い記録）" : "（24時間以内）")
+      +" · 要求を問わない最後の検証済み書込み: "+(verified || "未確認");
+    open.replaceChildren(...(active.length ? active : [listItem("該当する記録なし（障害なしを意味しません）")]));
+    history.replaceChildren(...(recovered.length ? recovered : [listItem("復旧の記録なし")]));
+  } catch {
+    status.textContent = "要求の履歴: 未確認";
+    open.replaceChildren(listItem("未確認"));
+    history.replaceChildren(listItem("未確認"));
+  }
+}
+function renderGithubPipeline(data) {
+  renderRequestHistory(data?.github_pipeline?.status_requests);
+  renderDailyHistory(data?.github_pipeline?.daily_runs);
+  const names = {
+    matched:"予定コミットと一致", matched_after_error:"push エラー後の読戻しで一致",
+    no_change:"変更なし（push なし）", ref_mismatch:"予定状態と不一致", unavailable:"読戻し不能・反映未確認",
+  };
+  const timeText = (at, freshness) => {
+    return githubStamp(at) && ["fresh","stale"].includes(freshness)
+      ? at + (freshness === "fresh" ? "（24時間以内）" : "（古い記録）") : null;
+  };
+  const entryText = (entry, positiveOnly=false) => {
+    const stamp = timeText(entry?.observed_at, entry?.freshness);
+    return stamp && typeof entry.outcome === "string" && Object.hasOwn(names, entry.outcome) &&
+      (!positiveOnly || ["matched","matched_after_error"].includes(entry.outcome))
+      ? names[entry.outcome]+" · "+stamp : "未確認";
+  };
+  const service = data?.services?.find(s => s?.id === "github-sync");
+  const execution = service?.latest_execution;
+  $("github-publication-systemd").textContent = "GitHub Sync の systemd 実行（Compactor のみ）: " +
+    (["succeeded","failed","running","not_observed","not_installed"].includes(execution) ? stateText(execution) : "未確認");
+  const pair = data?.github_pipeline?.project_sync;
+  const pairTime = pair?.scope === "project_status_and_overview_in_vault" && timeText(pair.last_pair_completed_at,pair.freshness);
+  $("github-pair-verified").textContent = "Project / Overview の Vault 読戻し: " +
+    (pairTime ? "確認済みの処理の完了日時 " + pairTime : "未確認") +
+    (pair?.has_unconfirmed === true ? " · 要確認の試行あり" : "");
+  const pub = data?.github_pipeline?.public_projection;
+  const p = pub?.scope === "public_core_main" ? pub : null;
+  $("github-publication-latest").textContent = "GitHub 公開 main の直近の照合: " + entryText(p?.last_ref_check);
+  $("github-publication-verified").textContent = "GitHub 公開 main の最後の ref 一致: " + entryText(p?.last_verified_ref_match, true);
+  const run = $("github-publication-run"), runVerified = $("github-publication-run-verified");
+  run.textContent = "最後に照合した公開実行の更新: 未確認";
+  runVerified.textContent = "GitHub 公開 main の最後の検証済み更新: 未確認";
+  const latest = p?.last_ref_check;
+  const observed = githubStamp(latest?.observed_at);
+  const effect = p?.latest_run_effect;
+  if (!observed || entryText(latest) === "未確認") return;
+  const proof = p.last_verified_success, refProof = p.last_verified_ref_match;
+  const proofTime = githubStamp(proof?.observed_at);
+  const refTime = githubStamp(refProof?.observed_at);
+  const proofOK = proofTime && proof?.outcome === "matched" && timeText(proofTime,proof.freshness)
+    && refTime && entryText(refProof,true) !== "未確認" && proofTime <= refTime && refTime <= observed
+    && [true,false,null].includes(proof.same_as_latest);
+  const advanced = proofOK && effect === "verified_advance" && proof.same_as_latest === true
+    && latest.outcome === "matched" && refProof.outcome === "matched" && refTime === observed
+    && refProof.freshness === latest.freshness;
+  const effectLabel = advanced ? "この実行で更新を検証"
+    : effect === "already_present" && latest.outcome === "matched" ? "既に一致・この送信による更新なし"
+    : effect === "not_sent" && ["no_change","unavailable","ref_mismatch"].includes(latest.outcome) ? "この実行では送信なし"
+    : "この実行の更新は未確認";
+  run.textContent = "最後に照合した公開実行の更新: "+effectLabel+" · "+timeText(observed,latest.freshness);
+  if (advanced || (proofOK && proofTime < observed && effect !== "verified_advance" &&
+      ((effect === null && proof.same_as_latest === null) ||
+       (["already_present","not_sent","unconfirmed"].includes(effect) && typeof proof.same_as_latest === "boolean")))) {
+    const relation = proof.same_as_latest === null ? "直近の実行との対応は未確認"
+      : proof.same_as_latest ? "同じ実行の記録" : "別の実行";
+    runVerified.textContent = "GitHub 公開 main の最後の検証済み更新: "
+      + relation + " · " + timeText(proofTime,proof.freshness);
   }
 }
 let snapshotSettings = null;
@@ -990,6 +1178,27 @@ async function fetchOperatorReadiness() {
     updateOperatorMode();
   }
 }
+let statusSnapshotFlight = null;
+function getStatusSnapshot() {
+  if (!statusSnapshotFlight) {
+    renderGithubPipeline(null);
+    statusSnapshotFlight = fetch("/api/v1/status", {
+      cache:"no-store", credentials:"same-origin", redirect:"error", signal:AbortSignal.timeout(10000),
+    }).then(response => {
+      if (!response.ok) throw Error("server");
+      return response.json();
+    }).then(data => {
+      if (data.version !== 1 || data.authority !== "observation_only" || !Array.isArray(data.services)) throw Error("schema");
+      renderGithubPipeline(data);
+      return data;
+    }).catch(error => {
+      renderGithubPipeline(null);
+      throw error;
+    }).finally(() => { statusSnapshotFlight = null; });
+  }
+  return statusSnapshotFlight;
+}
+$("manager-refresh").addEventListener("click", () => { getStatusSnapshot().catch(() => {}); });
 async function refresh() {
   await nextcloudRefresh();
   await connectionRefresh();
@@ -1004,9 +1213,7 @@ async function refresh() {
   $("refresh").disabled = true;
   $("error").textContent = "";
   try {
-    const response = await fetch("/api/v1/status", {cache:"no-store", credentials:"same-origin"});
-    if (!response.ok) throw Error("server");
-    const data = await response.json();
+    const data = await getStatusSnapshot();
     if (data.version !== 1 || !Array.isArray(data.services)) throw Error("schema");
     renderAi(data.ai_pipeline);
     $("services").replaceChildren(...data.services.map(card));
@@ -1295,9 +1502,16 @@ class _StatusSingleFlight:
     read NEVER serves a former healthy/stale observation.
     """
 
-    def __init__(self, observer: Observer, ai_observer: AIObserver):
+    def __init__(self, observer: Observer, ai_observer: AIObserver,
+                 publication_observer: Callable[[], object] = lambda: None,
+                 request_history_observer: Callable[[], object] = lambda: None, *,
+                 daily_job_source: Callable[[], object] = lambda: None, b3_port=None):
         self.observer = observer
         self.ai_observer = ai_observer
+        self.publication_observer = publication_observer
+        self.request_history_observer = request_history_observer
+        self.daily_job_source = daily_job_source
+        self.b3_port = b3_port
         self._lock = threading.Lock()
         self._active = False
         self._cache: bytes | None = None
@@ -1314,10 +1528,31 @@ class _StatusSingleFlight:
         try:
             services = self.observer()
             ai_pipeline = self.ai_observer()
+            try:
+                history = self.publication_observer()
+            except Exception:
+                history = None
+            try:
+                request_history = self.request_history_observer()
+            except Exception:
+                request_history = None
+            try:
+                daily_job = self.daily_job_source()
+            except Exception:
+                daily_job = None
+            daily_runs = daily_run_history(daily_job)
+            current = datetime.now(timezone.utc)
             payload = json.dumps({
                 "version": 1, "authority": "observation_only",
-                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "generated_at": current.isoformat(timespec="seconds"),
                 "services": services, "ai_pipeline": ai_pipeline,
+                "github_pipeline": {"public_projection": project_publication(history, now=current),
+                                     "project_sync": project_writer_pair(self.b3_port, now=current),
+                                     "status_requests": project_request_history(request_history, now=current),
+                                    "daily_runs": daily_runs,
+                                    # Independent stages do not provide a common end-to-end run identity.
+                                    "last_attempt": None, "last_verified_pipeline_success": None,
+                                    "active_incident": "unknown", "retrying": "unknown"},
                 "actions": {"start": False, "stop": False, "trigger": False},
             }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         except Exception:
@@ -2293,6 +2528,8 @@ def make_server(
     daily_setup: DailySetup | None = None,
     formatter_job: FormatterJob | None = None,
     b3_observer_job: B3ObserverJob | None = None,
+    publication_observer: Callable[[], object] = lambda: None,
+    request_history_observer: Callable[[], object] = lambda: None,
     vault_root_selection=None,
     vault_bindings_editor=None,
 ) -> ThreadingHTTPServer:
@@ -2308,7 +2545,11 @@ def make_server(
     server = BoundedDashboardServer((bind_address, port), Handler)
     server.observer = observer
     server.ai_observer = ai_observer
-    server.status_singleflight = _StatusSingleFlight(observer, ai_observer)
+    server.status_singleflight = _StatusSingleFlight(
+        observer, ai_observer, publication_observer, request_history_observer,
+        daily_job_source=lambda: server.daily_job,
+        b3_port=(read_ports or {}).get("b3"),
+    )
     server.capabilities_observer = capabilities_observer
     server.capabilities_singleflight = _CapabilitiesSingleFlight(capabilities_observer)
     server.preview_observer = preview_observer
@@ -2341,11 +2582,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Experimental no-effect localhost Dashboard")
     parser.add_argument("--port", type=int, default=8370)
     parser.add_argument(
+        "--github-publication-status", action="store_true",
+        help="Opt in to reading the local GitHub publication history projection.",
+    )
+    parser.add_argument("--github-status-request-history", action="store_true",
+                        help="Opt in to reading recorded Project Status Writer request history.")
+    parser.add_argument(
         "--operator-ui", action="store_true",
         help="Allow confirmed operations on a network-restricted loopback console.",
     )
     args = parser.parse_args(argv)
     operator = OperatorHTTPClient()
+    publication_observer = lambda: None
+    request_history_observer = lambda: None
+    if args.github_publication_status:
+        from .github_publication_status_file import read_publication_history
+        publication_observer = read_publication_history
+    if args.github_status_request_history:
+        from .github_status_request_file import read_request_history
+        request_history_observer = read_request_history
     with make_server(
         port=args.port,
         capabilities_observer=capabilities_from_socket,
@@ -2354,6 +2609,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         operator=operator,
         operator_ui_enabled=args.operator_ui,
+        publication_observer=publication_observer,
+        request_history_observer=request_history_observer,
     ) as server:
         server.serve_forever(poll_interval=0.25)
     return 0

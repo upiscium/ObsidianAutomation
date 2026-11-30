@@ -18,6 +18,23 @@ _ID = re.compile(r"[a-f0-9]{32}\Z")
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _DATE = re.compile(r"20\d{2}-\d{2}-\d{2}\Z")
 
+HISTORY_LIMIT = 16
+# Fixed columns only; do not bring unbounded or non-text SQLite values into
+# the projection. Invalid data is distinct from NULL (historic missing data).
+_HISTORY_TEXT = {
+    "run_id": 32, "request_id": 32, "trigger": 9, "status": 14, "date_jst": 10,
+    "capture_sha256": 64, "digest_sha256": 64, "publication_outcome": 15,
+    "failure_stage": 32, "failure_code": 40,
+}
+_HISTORY_NUMBERS = ("created", "completed", "original_event_count", "rendered_entity_count")
+_HISTORY_COLUMNS = (*_HISTORY_TEXT, *_HISTORY_NUMBERS)
+_HISTORY_QUERY = "SELECT " + ",".join([
+    *(f"CASE WHEN (typeof({name})='text' AND length(CAST({name} AS blob))<={size}) "
+      f"OR {name} IS NULL THEN {name} ELSE '' END" for name, size in _HISTORY_TEXT.items()),
+    *(f"CASE WHEN typeof({name}) IN ('real','integer','null') THEN {name} ELSE -1 END"
+      for name in _HISTORY_NUMBERS),
+]) + " FROM runs ORDER BY rowid DESC LIMIT ?"
+
 
 class Invalid(ValueError):
     pass
@@ -190,6 +207,19 @@ class DailyJob:
                     "publication_enabled": self.publisher is not None,
                     "settings":self.settings(),
                     "last_run":self.run(row[0]) if row else None}
+
+    def recent_history_rows(self) -> list[dict] | None:
+        """For the history projector only. No new connection, settings or provider probes."""
+        # The home refresh also reads /daily settings. Allow a short DB read to
+        # finish instead of needlessly clearing this panel, but don't wait on a
+        # long connection/setup operation or serve an older result as current.
+        if not self._lock.acquire(timeout=0.2):
+            return None
+        try:
+            rows = self.db.execute(_HISTORY_QUERY, (HISTORY_LIMIT + 1,)).fetchall()
+            return [dict(zip(_HISTORY_COLUMNS, row, strict=True)) for row in rows]
+        finally:
+            self._lock.release()
 
     def submit(self, request_id: str, trigger: str = "manual") -> tuple[str, dict | None]:
         if (type(request_id) is not str or _ID.fullmatch(request_id) is None
