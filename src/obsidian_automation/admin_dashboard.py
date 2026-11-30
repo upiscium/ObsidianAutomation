@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Sequence
 
 from .admin_status import aggregate_status
 from .admin_ai_status import load_ai_health
+from .admin_cleanup_status import load_cleanup_status
+from .cleanup_status_path import unprivileged_uid, valid_source
 
 HTML = """<!doctype html>
 <html lang="ja">
@@ -44,9 +47,16 @@ HTML = """<!doctype html>
       <p id="pipeline-summary">AIの運用状況を取得しています…</p>
       <div id="pipeline-details" class="pipeline-details"></div>
     </section>
+    <section id="cleanup-status" class="pipeline" aria-label="拒否世代の削除状況" aria-live="polite">
+      <h2>拒否世代の削除状況</h2>
+      <p id="cleanup-summary">記録を確認しています…</p>
+      <p id="cleanup-asof">観測日時: 未確認</p>
+      <div id="cleanup-cases" class="cards"></div>
+      <p>削除ジャーナルの観測時点の記録です。この画面から削除・再送・照合は行いません。通常のValidation棄却は障害ではなく、人による確認操作も不要です。</p>
+    </section>
     <section id="services" class="cards" aria-label="サービス一覧" aria-live="polite"></section>
     <p id="error" class="error" role="status"></p>
-    <footer>状態はsystemdの直近の観測結果です。成功履歴やVaultの完全性を証明するものではありません。</footer>
+    <footer>サービスの状態はsystemdの直近の観測結果です。削除の完了やVaultの完全性を証明するものではありません。</footer>
   </main>
 </body>
 </html>
@@ -183,7 +193,6 @@ function renderAi(p) {
   }
 }
 async function refresh() {
-  $("refresh").disabled = true;
   $("error").textContent = "";
   try {
     const response = await fetch("/api/v1/status", {cache:"no-store", credentials:"same-origin"});
@@ -202,12 +211,77 @@ async function refresh() {
     $("updated").textContent = "観測失敗";
     $("count").textContent = "—";
     $("error").textContent = "状態を取得できませんでした。サーバー側の設定を確認してください。";
-  } finally {
-    $("refresh").disabled = false;
   }
 }
-$("refresh").addEventListener("click", refresh);
-refresh();
+const cleanupStates = {
+  not_attempted:"未試行", reply_missing:"応答記録なし・照合待ち",
+  response_unknown:"応答不明・照合待ち", http_uncertain:"応答だけでは不在未確認・照合待ち",
+  awaiting_readback:"応答確認済み・不在の読戻し待ち", conflict_412:"競合停止（HTTP 412）",
+  refused_http:"削除停止（不在未確認）", absent_after_ack:"応答確認後に不在",
+  absent_after_uncertain:"不確定応答後に不在"
+};
+const cleanupStages = {input:"Input",context:"Context",generation:"Generation",validation:"Validation"};
+const cleanupHolds = {target_reappeared:"対象が再出現",ack_not_absent:"応答後も対象あり",
+  content_changed:"内容変更",etag_changed:"ETag変更",unexpected_absence:"予期しない不在"};
+function renderCleanup(data) {
+  const fresh = ["fresh","stale","unavailable","invalid","disabled"].includes(data?.freshness);
+  const coverage = ["complete","partial","unknown"].includes(data?.coverage);
+  if (!fresh || !coverage || !Array.isArray(data.cases) || data.cases.length > 32
+      || !(data.observed_at === null || typeof data.observed_at === "string")) throw Error("schema");
+  const coverageText = {complete:"全記録を確認（削除状況の完了を示すものではありません）",
+    partial:"一部のみ確認（未確認の対象あり）",unknown:"網羅性未確認"};
+  $("cleanup-summary").textContent = data.freshness === "disabled"
+    ? "観測は無効です（操作はありません）"
+    : data.freshness !== "fresh" || data.coverage === "unknown"
+      ? "現在の状態は未確認: " + stateText(data.freshness) + " / " + coverageText[data.coverage]
+      : data.coverage === "complete" && !data.cases.length
+        ? "観測した範囲に削除ジャーナルはありません" : coverageText[data.coverage];
+  $("cleanup-asof").textContent = "観測日時: " + (data.observed_at || "未確認");
+  const cards = (data.freshness === "fresh" && data.coverage !== "unknown" ? data.cases : []).map(c => {
+    if (typeof c.generation_id !== "string" || !/^[a-f0-9]{64}$/.test(c.generation_id)
+        || !(c.targets === null && data.coverage === "partial" || Array.isArray(c.targets))) throw Error("case");
+    const box = document.createElement("article"); box.className = "card";
+    const id = document.createElement("h2"); id.textContent = c.generation_id; box.append(id);
+    if (c.targets === null) { const p=document.createElement("p"); p.textContent="対象別の記録を検証できません"; box.append(p); }
+    else {
+      if (c.targets.length !== 4) throw Error("targets");
+      for (const [i,t] of c.targets.entries()) {
+        if (t.stage !== Object.keys(cleanupStages)[i] || !Number.isInteger(t.attempt) || t.attempt<0 || t.attempt>2
+          || !Object.hasOwn(cleanupStates,t.state) || !(t.http_status===null || Number.isInteger(t.http_status) && t.http_status>=200 && t.http_status<=599)
+          || !(t.hold===null || Object.hasOwn(cleanupHolds,t.hold))) throw Error("target");
+        const p=document.createElement("p");
+        p.textContent=cleanupStages[t.stage]+" / 試行 "+t.attempt+" / "+cleanupStates[t.state]
+          +(t.http_status===null || t.state==="conflict_412"?"":" / HTTP "+t.http_status)
+          +(t.hold===null?"":" / 削除停止: "+cleanupHolds[t.hold]);
+        if (t.state === "absent_after_uncertain") p.textContent += "（不在の原因・帰属は未確認）";
+        if (t.state === "response_unknown" || t.state === "reply_missing") p.textContent += "（再試行中ではありません）";
+        box.append(p);
+      }
+    }
+    return box;
+  });
+  $("cleanup-cases").replaceChildren(...cards);
+}
+async function cleanupRefresh() {
+  try {
+    const r=await fetch("/api/v1/cleanup-status",{cache:"no-store",credentials:"same-origin"});
+    if (!r.ok) throw Error("unavailable");
+    const d=await r.json();
+    renderCleanup(d);
+  } catch {
+    $("cleanup-cases").replaceChildren();
+    $("cleanup-summary").textContent="記録を取得できません（現在の状態は未確認）";
+    $("cleanup-asof").textContent="観測日時: 未確認";
+  }
+}
+async function refreshAll() {
+  if ($("refresh").disabled) return;
+  $("refresh").disabled = true;
+  try { await Promise.allSettled([refresh(), cleanupRefresh()]); }
+  finally { $("refresh").disabled = false; }
+}
+$("refresh").addEventListener("click", refreshAll);
+refreshAll();
 """
 
 Observer = Callable[[], list[dict[str, object]]]
@@ -272,6 +346,18 @@ class Handler(BaseHTTPRequestHandler):
                 "actions": {"start": False, "stop": False, "trigger": False},
             }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
             self._reply(200, data, "application/json; charset=utf-8")
+        elif self.path == "/api/v1/cleanup-status":
+            try:
+                data = load_cleanup_status(
+                    path=self.server.cleanup_status_file,
+                    sync_uid=self.server.cleanup_sync_uid,
+                )
+                body = json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                  separators=(",", ":")).encode("utf-8")
+                self._reply(200, body, "application/json; charset=utf-8")
+            except Exception:
+                self._reply(503, b'{"freshness":"unavailable","coverage":"unknown","observed_at":null,"cases":[]}',
+                            "application/json; charset=utf-8")
         else:
             self._reply(404, b"Not found")
 
@@ -291,12 +377,23 @@ def make_server(
     *, port: int = 8370,
     observer: Observer = aggregate_status,
     ai_observer: AIObserver = load_ai_health,
+    cleanup_status_file: Path | None = None,
+    cleanup_sync_uid: int | None = None,
 ) -> ThreadingHTTPServer:
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
+    if (cleanup_status_file is None) != (cleanup_sync_uid is None):
+        raise ValueError("cleanup status file and sync uid must be paired")
+    if cleanup_status_file is not None:
+        if not valid_source(cleanup_status_file, cleanup_sync_uid):
+            raise ValueError("cleanup status requires a fixed absolute snapshot path and non-root Sync uid")
+        if unprivileged_uid() == cleanup_sync_uid:
+            raise ValueError("Dashboard must not run as Sync")
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.observer = observer
     server.ai_observer = ai_observer
+    server.cleanup_status_file = cleanup_status_file
+    server.cleanup_sync_uid = cleanup_sync_uid
     server.daemon_threads = True
     return server
 
@@ -304,8 +401,17 @@ def make_server(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Experimental read-only localhost status dashboard")
     parser.add_argument("--port", type=int, default=8370)
+    parser.add_argument("--cleanup-status-file", type=Path)
+    parser.add_argument("--cleanup-sync-uid", type=int)
     args = parser.parse_args(argv)
-    with make_server(port=args.port) as server:
+    if (args.cleanup_status_file is None) != (args.cleanup_sync_uid is None):
+        parser.error("--cleanup-status-file and --cleanup-sync-uid must be provided together")
+    try:
+        server = make_server(port=args.port, cleanup_status_file=args.cleanup_status_file,
+                             cleanup_sync_uid=args.cleanup_sync_uid)
+    except ValueError as exc:
+        parser.error(str(exc))
+    with server:
         server.serve_forever(poll_interval=0.25)
     return 0
 

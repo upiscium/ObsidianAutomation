@@ -102,6 +102,14 @@ class HumanProjectionConflict(HumanProjectionError):
     """Raised when a canonical AI projection path contains different bytes."""
 
 
+class HumanProjectionSuppressed(HumanProjectionError):
+    """This generation/path is fenced. No transport, success receipt or deletion occurred."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(f"rejected-generation publication {reason}")
+
+
 @dataclass(frozen=True)
 class ProjectionRequest:
     case_id: str
@@ -625,7 +633,9 @@ def _ensure_target_parent(
     )
 
 
-def apply_request(
+def _apply_request_locked(
+    ai_root: Path,
+    fence_dir_fd: int,
     request_sha256: str,
     request: ProjectionRequest,
     *,
@@ -634,8 +644,20 @@ def apply_request(
     password: str,
     timeout: float = 30.0,
     allow_http: bool = False,
-) -> ProjectionResult:
+    skip_recorded: bool = False,
+) -> ProjectionResult | None:
+    from .rejection_publication_fence import suppression_reason
+
     request_sha = _require_sha256(request_sha256, label="request_sha256")
+    reason = suppression_reason(fence_dir_fd, request_sha, request)
+    if reason is not None:
+        raise HumanProjectionSuppressed(reason)
+    if skip_recorded:
+        existing = _existing_result(ai_root, request_sha)
+        if existing is not None:
+            if existing.result == "conflict":
+                raise HumanProjectionConflict(f"projection conflict remains unresolved: {existing.target_path}")
+            return None
     content = request.content.encode("utf-8")
     _ensure_target_parent(
         base_url=base_url,
@@ -676,6 +698,24 @@ def apply_request(
     )
 
 
+def apply_request(
+    request_sha256: str, request: ProjectionRequest, *, ai_root: Path, base_url: str,
+    username: str, password: str, timeout: float = 30.0, allow_http: bool = False,
+) -> ProjectionResult:
+    """Single request path uses the same mandatory durable guard as the batch publisher."""
+    from .rejection_publication_fence import publication_gate
+
+    raw = request.to_json_bytes()
+    if sha256_bytes(raw) != request_sha256:
+        raise HumanProjectionError("projection request digest mismatch")
+    validated = parse_request(raw)
+    with publication_gate(ai_root) as fd, canonical_io_lock(ai_root):
+        result = _apply_request_locked(ai_root, fd, request_sha256, validated, base_url=base_url, username=username,
+                                       password=password, timeout=timeout, allow_http=allow_http)
+        assert result is not None  # only the queue runner can skip an existing publication result
+        return result
+
+
 def run_projection_sync(
     ai_root: Path,
     *,
@@ -686,30 +726,26 @@ def run_projection_sync(
     max_requests: int = 16,
     allow_http: bool = False,
 ) -> dict[str, object]:
+    from .rejection_publication_fence import publication_gate
+
     if type(max_requests) is not int or not 1 <= max_requests <= MAX_BATCH:
         raise HumanProjectionError(f"max_requests must be 1..{MAX_BATCH}")
     processed = 0
     matching = 0
     created = 0
-    with canonical_io_lock(ai_root):
+    fenced = {"suppressed": 0, "conflict": 0, "unverified": 0}
+    with publication_gate(ai_root) as fd, canonical_io_lock(ai_root):
         for _role, path in _iter_requests(ai_root):
             digest, request = _load_request_path(path)
-            existing = _existing_result(ai_root, digest)
-            if existing is not None:
-                if existing.result == "conflict":
-                    raise HumanProjectionConflict(
-                        f"projection conflict remains unresolved: {existing.target_path}"
-                    )
+            try:
+                result = _apply_request_locked(ai_root, fd, digest, request, base_url=base_url,
+                                               username=username, password=password,
+                                               timeout=timeout, allow_http=allow_http, skip_recorded=True)
+            except HumanProjectionSuppressed as exc:
+                fenced[exc.reason] += 1
                 continue
-            result = apply_request(
-                digest,
-                request,
-                base_url=base_url,
-                username=username,
-                password=password,
-                timeout=timeout,
-                allow_http=allow_http,
-            )
+            if result is None:
+                continue
             _store_result(ai_root, result)
             processed += 1
             if result.result == "conflict":
@@ -724,10 +760,12 @@ def run_projection_sync(
                 break
     return {
         "event": "ai-human-projection-sync",
-        "status": "completed",
+        "status": "blocked" if fenced["conflict"] or fenced["unverified"] else "completed",
         "processed": processed,
         "created": created,
         "already_matching": matching,
+        **({"suppressed": fenced["suppressed"], "fence_conflicts": fenced["conflict"],
+            "fence_unverified": fenced["unverified"]} if any(fenced.values()) else {}),
     }
 
 
@@ -1582,7 +1620,7 @@ def sync_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0
+    return 2 if result["status"] == "blocked" else 0
 
 
 if __name__ == "__main__":

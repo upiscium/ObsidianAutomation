@@ -140,6 +140,12 @@ def _state(
             "state,created_at,updated_at) VALUES(?,?,1,?,?,?)",
             (CASE, JOB, generation_state, NOW, NOW),
         )
+        # This positive source fixture models a witnessed first admission:
+        # same transaction as the initial job/generation, not a late backfill.
+        conn.execute(
+            "INSERT INTO planner_selection_admissions(generation_id,selection_sha256) VALUES(?,?)",
+            (CASE, selection_sha),
+        )
         conn.execute(
             "INSERT INTO attempts(attempt_id,generation_id,stage,attempt_index,"
             "status,started_at,completed_at,reason_code) VALUES(?,?,?,1,?,?,?,?)",
@@ -161,12 +167,6 @@ def _state(
                 "generation_sha256": generation_sha,
             }), NOW),
         )
-        if later_generation:
-            conn.execute(
-                "INSERT INTO generations(generation_id,job_id,generation_index,"
-                "state,created_at,updated_at) VALUES(?,?,2,?,?,?)",
-                ("2" * 64, JOB, "queued", NOW, NOW),
-            )
         conn.commit()
     finally:
         conn.close()
@@ -232,6 +232,12 @@ def _state(
             mutation_sha256="c" * 64,
             validated_at=NOW,
         ))
+    # The original case's assignment was emitted when that generation was
+    # still current. A subsequent generation must invalidate the preflight.
+    if later_generation:
+        from obsidian_automation.pre_review_job import regenerate_job
+
+        regenerate_job(root, JOB)
     return root, proposal_sha
 
 

@@ -8,7 +8,9 @@ never silently upgraded into cleanup-eligible cases.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import stat
 from typing import Callable
 
 from .artifact_lifecycle import (
@@ -16,6 +18,7 @@ from .artifact_lifecycle import (
     _require_safe_directory, _require_sha256, _store_immutable,
 )
 from .human_projection import REQUEST_STAGE, projection_enabled
+from .pre_review_job import generation_selection_admission
 
 BINDING_VERSION = 1
 SUFFIX = ".submitted-selection-binding.json"
@@ -65,6 +68,45 @@ def parse_binding(data: bytes) -> SubmittedSelectionBinding:
     return entry
 
 
+def require_saved_selection_bytes(path: Path, expected: bytes, *, allow_missing: bool = False) -> None:
+    """Compare on the opened descriptor; never create a missing source on replay."""
+    _require_safe_directory(path.parent, create=False)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if allow_missing:
+            return
+        raise
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != len(expected)
+                or handle.read(len(expected) + 1) != expected):
+            raise ArtifactLifecycleError("saved Selection evidence differs from the pending submission")
+
+
+def _require_first_admission(ai_root: Path, binding: SubmittedSelectionBinding) -> None:
+    first = generation_selection_admission(
+        ai_root, binding.case_id, job_id=binding.job_id, context_sha256=binding.context_sha256,
+        recipe_sha256=binding.recipe_sha256,
+    )
+    if first is None or first != binding.selection_sha256:
+        raise ArtifactLifecycleError("original Planner Selection admission missing or inconsistent")
+
+
+def verify_recovering_assignment(
+    ai_root: Path, binding: SubmittedSelectionBinding, *, committed: bool,
+) -> None:
+    if not projection_enabled(ai_root):
+        return
+    _require_first_admission(ai_root, binding)
+    expected = binding.to_json_bytes()
+    case = parse_binding(expected).case_id
+    path = ai_root.absolute() / REQUEST_STAGE / "reader" / f"{case}{SUFFIX}"
+    # An interrupted submission can precede emission. Advancing the planner
+    # cursor, however, is ordered *after* the enabled projections and binding.
+    require_saved_selection_bytes(path, expected, allow_missing=not committed)
+
+
 def emit_binding(
     ai_root: Path, *, case_id: str, job_id: str,
     context_sha256: str, selection_sha256: str, recipe_sha256: str,
@@ -79,6 +121,7 @@ def emit_binding(
         selection_sha256=selection_sha256,
         recipe_sha256=recipe_sha256,
     ).to_json_bytes())
+    _require_first_admission(ai_root, normalized)
     directory = ai_root.absolute() / REQUEST_STAGE / "reader"
     _require_safe_directory(directory, create=False)
     return _store_immutable(

@@ -37,8 +37,8 @@ from .human_projection import (
     parse_request,
     parse_result,
 )
-from .pre_review_job import _connect_ro
-from .planner_selection_binding import load_binding
+from .pre_review_job import _connect_ro, first_planner_selection
+from .planner_selection_binding import SubmittedSelectionBinding, load_binding
 from .rejection_source_binding import verify_original_producers, proposal_fields
 from .production_io import canonical_io_lock
 
@@ -57,6 +57,10 @@ class RejectionCleanupError(ArtifactLifecycleError):
 
 class RejectionCleanupPending(RejectionCleanupError):
     """Publication has not yet produced a complete immutable four-stage proof."""
+
+
+class RejectionGenerationChanged(RejectionCleanupError):
+    """This generation exists, but is no longer the current one for its job."""
 
 
 @dataclass(frozen=True)
@@ -189,11 +193,12 @@ def parse_attestation(data: bytes) -> RejectionCleanupAttestation:
     return proof
 
 
-def _scheduler_authority(ai_root: Path, case_id: str) -> tuple[str, str, str, str, str]:
+def _scheduler_authority(ai_root: Path, case_id: str) -> tuple[str, str, str, str, str, str | None]:
     """Reject even a genuine published Validation note unless the latest
     authoritative job generation has terminal Validator-reject evidence.
     """
     with closing(_connect_ro(ai_root)) as conn:
+        conn.execute("BEGIN")  # One snapshot of the generation, terminal evidence and first admission.
         generation = conn.execute(
             "SELECT g.generation_id, g.job_id, g.generation_index, g.state,"
             " j.context_sha256, j.recipe_sha256 FROM generations g JOIN jobs j ON j.job_id=g.job_id"
@@ -208,7 +213,7 @@ def _scheduler_authority(ai_root: Path, case_id: str) -> tuple[str, str, str, st
             (generation["job_id"],),
         ).fetchone()
         if newer is None or generation["generation_index"] != newer["latest_index"]:
-            raise RejectionCleanupError("rejected generation is no longer current")
+            raise RejectionGenerationChanged("rejected generation is no longer current")
         recent = conn.execute(
             "SELECT stage, status, reason_code FROM attempts "
             "WHERE generation_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -243,6 +248,7 @@ def _scheduler_authority(ai_root: Path, case_id: str) -> tuple[str, str, str, st
             _require_sha256(generation["recipe_sha256"], label="recipe_sha256"),
             proposal,
             generation_sha,
+            first_planner_selection(conn, case_id),
         )
 
 
@@ -365,24 +371,25 @@ def _verify_rejected_record(
     return validation_digest
 
 
-def prepare_rejection_cleanup(
-    ai_root: Path, case_id: str, *, max_scan: int = MAX_SCAN,
-) -> RejectionCleanupAttestation:
-    """Build a bounded deletion *preflight* from private immutable evidence.
+@dataclass(frozen=True)
+class _CheckedRejection:
+    attestation: RejectionCleanupAttestation
+    assignment: SubmittedSelectionBinding
+    generation_sha256: str
 
-    This produces no mutation whatsoever. It does NOT establish that the
-    remote bytes/strong ETag are unchanged, nor suppress queued republishing;
-    a future Sync-side effect boundary must still verify both.
-    """
+
+def _check_rejection(
+    ai_root: Path, case_id: str, *, max_scan: int = MAX_SCAN,
+) -> _CheckedRejection:
+    """One bounded verification; retain the source IDs from this same check."""
     try:
         case = _require_sha256(case_id, label="case_id")
         root = ai_root.absolute()
-        job_id, context_sha, recipe_sha, proposal, generation_sha = _scheduler_authority(
-            root, case
-        )
+        authority = _scheduler_authority(root, case)
+        job_id, context_sha, recipe_sha, proposal, generation_sha, first = authority
         originals = _published_originals(root, case, max_scan=max_scan)
         assignment = load_binding(root, case, read=_bounded_regular_file)
-        if assignment is None:
+        if first is None or assignment is None:
             # Old jobs lack an immutable per-generation Selection identity.
             # Even a valid alternative Selection with matching Context sources
             # is not proof that it was the one used during submission.
@@ -391,6 +398,7 @@ def prepare_rejection_cleanup(
             assignment.job_id != job_id
             or assignment.context_sha256 != context_sha
             or assignment.recipe_sha256 != recipe_sha
+            or assignment.selection_sha256 != first
             or assignment.selection_sha256 != originals["input"][1].source_sha256
         ):
             raise RejectionCleanupError("original Planner submitted Selection identity mismatch")
@@ -406,7 +414,7 @@ def prepare_rejection_cleanup(
         # producing the immutable proof; the later Sync executor must still
         # re-verify at its own effect boundary.
         confirmed = _scheduler_authority(root, case)
-        if confirmed != (job_id, context_sha, recipe_sha, proposal, generation_sha):
+        if confirmed != authority:
             raise RejectionCleanupError("generation changed during preflight")
         targets = tuple(
             AttestedTarget(
@@ -418,16 +426,24 @@ def prepare_rejection_cleanup(
             )
             for stage in STAGES
         )
-        return parse_attestation(RejectionCleanupAttestation(
+        attestation = parse_attestation(RejectionCleanupAttestation(
             case_id=case, job_id=job_id, proposal_sha256=proposal,
             validation_sha256=validation, targets=targets,
         ).to_json_bytes())
+        return _CheckedRejection(attestation, assignment, generation_sha)
     except RejectionCleanupError:
         raise
     except (ArtifactLifecycleError, OSError, ValueError, TypeError) as exc:
         # A malformed immutable source is not a safe candidate for cleanup;
         # do not forward source text or private artifact paths to callers.
         raise RejectionCleanupError("rejection cleanup evidence is invalid") from exc
+
+
+def prepare_rejection_cleanup(
+    ai_root: Path, case_id: str, *, max_scan: int = MAX_SCAN,
+) -> RejectionCleanupAttestation:
+    """Read-only v1 preflight. Neither remote finality nor an effect authorization."""
+    return _check_rejection(ai_root, case_id, max_scan=max_scan).attestation
 
 
 def verify_rejection_cleanup(

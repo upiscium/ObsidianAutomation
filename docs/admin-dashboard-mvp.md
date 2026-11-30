@@ -13,7 +13,7 @@
   - `obsidian-core-promotion.timer` → `obsidian-core-promotion.service`
 - The same status response includes an `ai_pipeline` aggregate sourced exclusively from the pre-existing **non-authoritative** `/var/lib/obsidian-ai/state/02-Orchestration/status/pre-review-status.json` projection. It exposes only schema-validated health, Human Review queue count, separate operational-failure and deterministic-rejection counts, Backpressure and reminder flags.
 - Freshness is explicit: projection age under 15 minutes is `fresh`; older data is `stale` and its old review/error counts are **not** presented as current. A missing, malformed, overlarge, symlinked or unreadable file is `unavailable` (never healthy). Far-future timestamps are `invalid`; minor clock skew up to 60 seconds is clamped to zero age.
-- `GET /`, `GET /static/style.css`, `GET /static/app.js`. All other paths return 404.
+- `GET /api/v1/cleanup-status` is an independent, opt-in observation of the #309 cleanup journal (see below). `GET /`, `GET /static/style.css`, `GET /static/app.js`. Other paths, including query arguments to the cleanup endpoint, return 404.
 - POST/PUT/PATCH/DELETE/OPTIONS return 405; no start/stop/restart/reload/run-once, credential update, or Vault mutation endpoints exist.
 
 The output is **observation only**. A systemd oneshot `inactive` status is not automatically an error. The current implementation classifies explicit service failures, a successfully completed latest systemd attempt, a timer deliberately paused, no-run history, elapsed timers without a next event, unknown or uninstalled units independently. It does *not* treat an observed successful systemd exit as proof that Nextcloud, the private Vault or an AI result is current and correct. The API does not include Vault paths, credentials, raw journal, ExecStart, command lines, URLs, or systemd stderr.
@@ -84,6 +84,61 @@ pre-existing commit and does not, by itself, establish credential exposure.
 This amendment does not add provider outage monitoring, actual Nextcloud
 cleanup conflict detection, cross-service incident history, service control,
 remote ingress or production deployment. Those remain separate acceptance gates.
+
+## Rejected-generation cleanup observations (#309, local synthetic executor)
+
+The **拒否世代の削除状況** panel has its own fixed GET/HEAD resource.
+Opening, refreshing or reloading the home only reads a precomputed snapshot.
+It does not query the remote target, regenerate the snapshot, acknowledge an
+incident, start cleanup, retry a request, or repair the journal. If either
+the services/Pre-review endpoint or the cleanup endpoint fails, the
+other panel can still report its own observation.
+
+| Per-generation, per-target journal evidence | Operator interpretation |
+| --- | --- |
+| Recorded DELETE reply `412` | Conflict: deletion stopped for that target. It is the **reply slot**, not necessarily a separate hold file. |
+| `unknown` reply / durable start without a reply | Reply lost / not recorded. Awaiting reconciliation, **not** evidence of active retry or successful deletion. |
+| `200` or `204` without settlement | Acknowledged, awaiting absence readback. |
+| `absent_after_ack` / `absent_after_uncertain` | Absence was observed after an acknowledgement / after an uncertain attempt. The latter does not attribute the absence to our DELETE. |
+| Separate durable hold | Show the recorded cause on the affected stage, even if no attempt had started there. |
+
+A later generation's success, a service exit or another stage's `404` does
+not resolve a row. The panel uses the entire generation ID and the fixed
+Input / Context / Generation / Validation order. An ordinary Validation
+rejection remains in `Validation棄却（正常）`, not the error or Review queue.
+
+**Separate roles; disabled by default.** An explicit Sync-side invocation of
+`python -m obsidian_automation.rejection_cleanup_snapshot --ai-root <private-state> --status-directory <separate-outbox> --sync-uid <sync-uid> --dashboard-gid <private-reader-group>`
+takes a nonblocking, consistent observation under the publisher's existing
+lock. It checks the generation's historical fence, intent and slot bindings.
+It never substitutes a live Observer check, provider read or effect. It
+atomically publishes only observation time, coverage, generation IDs,
+fixed stages, attempt numbers, responses, settlements and hold codes.
+The Dashboard takes the paired options `--cleanup-status-file
+<separate-outbox>/cleanup-status.json --cleanup-sync-uid <expected-owner>`.
+There is no default source path, timer or provisioning change.
+
+On Linux the already provisioned, dedicated outbox must be owned by Sync
+with the Dashboard's private reader group, mode `2710`, no extended/default
+ACL, trustworthy non-writable ancestry. The group can traverse but not list
+or write the directory. Its only published file is a single-link `0440`
+regular file with that same owner/group, no extended ACL. The Dashboard must
+run as a different non-root UID without capabilities; it receives no raw
+`0400` journal access. The previous `pre-review-status.json` is a different
+handoff. These are contracts for a disposable fixture, **not** an instruction
+to change host ACLs. Enrolling identities/paths in a live service remains
+separate work.
+
+An inventory covers only the configured, extant deletion journal at the
+reported UTC time: at most 2,048 directory entries, 32 displayed generations,
+two attempts per stage and 64 KiB in the snapshot. A missing/busy source or
+unbounded scan is `unknown`. A malformed/orphaned generation is unverified
+and makes coverage `partial`, without masking independently verified cases.
+A fresh, complete empty scan means *no deletion journal observed*, not proof
+of overall health or historical absence of incidents. Stale (15 minutes or
+older), future, unsafe and unreadable data never leave old rows on display
+as current after refresh. A snapshot is historical until explicitly updated;
+an error after atomic rename is not proof that nothing became visible.
 
 ## Malformed AI projection isolation
 

@@ -626,6 +626,10 @@ def _connect_rw(ai_root: Path) -> sqlite3.Connection:
             updated_at TEXT NOT NULL,
             UNIQUE(job_id, generation_index)
         );
+        CREATE TABLE IF NOT EXISTS planner_selection_admissions (
+            generation_id TEXT PRIMARY KEY NOT NULL REFERENCES generations(generation_id),
+            selection_sha256 TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS attempts (
             attempt_id TEXT PRIMARY KEY,
             generation_id TEXT NOT NULL REFERENCES generations(generation_id),
@@ -654,6 +658,10 @@ def _connect_rw(ai_root: Path) -> sqlite3.Connection:
             generation_id TEXT PRIMARY KEY REFERENCES generations(generation_id),
             reason_code TEXT NOT NULL,
             superseded_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS planner_revision_replacements (
+            old_generation_id TEXT PRIMARY KEY NOT NULL REFERENCES supersessions(generation_id),
+            new_generation_id TEXT NOT NULL REFERENCES generations(generation_id)
         );
         """
     )
@@ -745,13 +753,52 @@ def _attempt_id(generation_id: str, stage: str, attempt_index: int) -> str:
     )
 
 
+def first_planner_selection(conn: sqlite3.Connection, generation_id: str) -> str | None:
+    """Read-only even on pre-admission schema v1: never infer or backfill a row."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='planner_selection_admissions'"
+    ).fetchone() is None:
+        return None
+    row = conn.execute(
+        "SELECT selection_sha256 FROM planner_selection_admissions WHERE generation_id=?",
+        (generation_id,),
+    ).fetchone()
+    return None if row is None else _require_sha256(row[0], label="first Planner Selection")
+
+
+def generation_selection_admission(
+    ai_root: Path, generation_id: str, *, job_id: str, context_sha256: str, recipe_sha256: str,
+) -> str | None:
+    """Distinguish an exact current but unwitnessed generation from a stale identity."""
+    conn = _connect_ro(ai_root)
+    try:
+        conn.execute("BEGIN")
+        row = conn.execute(
+            "SELECT j.job_id, j.context_sha256, j.recipe_sha256 FROM jobs j "
+            "JOIN generations g ON g.job_id=j.job_id WHERE g.generation_id=? "
+            "AND NOT EXISTS (SELECT 1 FROM generations newer WHERE newer.job_id=g.job_id "
+            "AND newer.generation_index>g.generation_index)", (generation_id,),
+        ).fetchone()
+        if row is None or tuple(row) != (job_id, context_sha256, recipe_sha256):
+            raise PreReviewJobError("Planner Selection admission generation identity mismatch")
+        return first_planner_selection(conn, generation_id)
+    finally:
+        conn.close()
+
+
 def submit_job(
     ai_root: Path,
     *,
     context_sha256: str,
     recipe: PreReviewRecipe,
+    selection_sha256: str | None = None,
+    replaces_generation_id: str | None = None,
 ) -> dict[str, object]:
     context_digest = _require_sha256(context_sha256, label="context_sha256")
+    if selection_sha256 is not None:
+        _require_sha256(selection_sha256, label="Planner Selection")
+    if replaces_generation_id is not None:
+        _require_sha256(replaces_generation_id, label="generation to supersede")
     if (
         recipe.generator.prompt_template_version
         == SEMANTIC_OBJECTIVE_PROMPT_VERSION[DEEP_KNOWLEDGE]
@@ -788,6 +835,11 @@ def submit_job(
                 "VALUES(?, ?, 1, 'queued', ?, ?)",
                 (generation_id, job_id, now, now),
             )
+            if selection_sha256 is not None:
+                conn.execute(
+                    "INSERT INTO planner_selection_admissions(generation_id,selection_sha256) VALUES(?,?)",
+                    (generation_id, selection_sha256),
+                )
         else:
             if row["context_sha256"] != context_digest or row["recipe_sha256"] != recipe_digest:
                 raise PreReviewJobError("job_id collision with different job binding")
@@ -799,6 +851,35 @@ def submit_job(
             if gen is None:
                 raise PreReviewJobError("existing job has no generation")
             generation_id = gen["generation_id"]
+        # Same job key is only evidence of Context + recipe equality. In
+        # particular, a regenerated or historical generation may have no row.
+        first = first_planner_selection(conn, generation_id) if selection_sha256 is not None else None
+        if replaces_generation_id is not None:
+            # Never retire the original job just because the replacement's
+            # Context/recipe matches. Admission, retirement and their exact
+            # linkage commit together or not at all.
+            prior = conn.execute(
+                "SELECT j.context_sha256,j.recipe_sha256 FROM jobs j JOIN generations g ON g.job_id=j.job_id "
+                "WHERE g.generation_id=?", (replaces_generation_id,),
+            ).fetchone()
+            if prior is None or prior[0] != context_digest or prior[1] == recipe_digest:
+                raise PreReviewJobError("Planner revision replacement identity mismatch")
+            if selection_sha256 is not None and (
+                first != selection_sha256
+                or first_planner_selection(conn, replaces_generation_id) != selection_sha256
+            ):
+                raise PreReviewJobError("Planner revision replacement lacks matching first Selection")
+            supersession = _supersede_in_transaction(conn, replaces_generation_id, "planner_revision_replaced", now)
+            if supersession["reused"]:
+                link = conn.execute(
+                    "SELECT new_generation_id FROM planner_revision_replacements WHERE old_generation_id=?",
+                    (replaces_generation_id,),
+                ).fetchone()
+                if link is None or link[0] != generation_id:
+                    raise PreReviewJobError("Planner revision replacement is not the recorded generation")
+            else:
+                conn.execute("INSERT INTO planner_revision_replacements VALUES(?,?)",
+                             (replaces_generation_id, generation_id))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -814,10 +895,18 @@ def submit_job(
         "recipe_path": str(recipe_path),
         "generation_id": generation_id,
         "created": created,
+        **({"first_selection_sha256": first} if selection_sha256 is not None else {}),
     }
 
 
 def regenerate_job(ai_root: Path, job_id: str) -> dict[str, object]:
+    from .rejection_generation_guard import generation_guard
+
+    with generation_guard(ai_root, job_id, regenerating=True):
+        return _regenerate_job(ai_root, job_id)
+
+
+def _regenerate_job(ai_root: Path, job_id: str) -> dict[str, object]:
     digest = _require_sha256(job_id, label="job_id")
     now = _utc_now()
     conn = _connect_rw(ai_root)
@@ -934,98 +1023,64 @@ def supersede_unstarted_generation(
     conn = _connect_rw(ai_root)
     try:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT generation_id, job_id, generation_index, state "
-            "FROM generations WHERE generation_id = ?",
-            (digest,),
-        ).fetchone()
-        if row is None:
-            raise PreReviewJobError("generation does not exist")
-        if row["state"] == "superseded":
-            existing = conn.execute(
-                "SELECT reason_code, superseded_at FROM supersessions "
-                "WHERE generation_id = ?",
-                (digest,),
-            ).fetchone()
-            if existing is None or existing["reason_code"] != reason:
-                raise PreReviewJobError("superseded generation audit record mismatch")
-            conn.commit()
-            return {
-                "record_version": RECORD_VERSION,
-                "generation_id": digest,
-                "job_id": row["job_id"],
-                "generation_index": row["generation_index"],
-                "state": "superseded",
-                "reason_code": existing["reason_code"],
-                "superseded_at": existing["superseded_at"],
-                "reused": True,
-            }
-        if row["state"] not in {"queued", "retryable_failure"}:
-            raise PreReviewJobError(
-                "only queued or Generation-stage retryable generation can be superseded"
-            )
-        newer = conn.execute(
-            "SELECT generation_id FROM generations "
-            "WHERE job_id = ? AND generation_index > ? LIMIT 1",
-            (row["job_id"], row["generation_index"]),
-        ).fetchone()
-        if newer is not None:
-            raise PreReviewJobError("generation is not the current job generation")
-        running = conn.execute(
-            "SELECT COUNT(*) AS count FROM attempts "
-            "WHERE generation_id = ? AND status = 'running'",
-            (digest,),
-        ).fetchone()
-        outputs = conn.execute(
-            "SELECT COUNT(*) AS count FROM stage_outputs WHERE generation_id = ?",
-            (digest,),
-        ).fetchone()
-        if int(running["count"]) != 0 or int(outputs["count"]) != 0:
-            raise PreReviewJobError(
-                "generation has running or selected output evidence and cannot be superseded"
-            )
-
-        attempts = conn.execute(
-            "SELECT stage, status FROM attempts "
-            "WHERE generation_id = ? ORDER BY rowid",
-            (digest,),
-        ).fetchall()
-        if row["state"] == "queued":
-            if attempts:
-                raise PreReviewJobError(
-                    "queued generation has attempt evidence and cannot be superseded"
-                )
-        else:
-            if not attempts:
-                raise PreReviewJobError(
-                    "retryable generation has no attempt evidence"
-                )
-            if any(item["stage"] != "generation" for item in attempts):
-                raise PreReviewJobError(
-                    "only Generation-stage retryable evidence can be superseded"
-                )
-            if attempts[-1]["status"] not in {"retryable_failure", "interrupted"}:
-                raise PreReviewJobError(
-                    "retryable generation latest attempt is not replaceable"
-                )
-
-        conn.execute(
-            "UPDATE generations SET state = 'superseded', updated_at = ? "
-            "WHERE generation_id = ?",
-            (now, digest),
-        )
-        conn.execute(
-            "INSERT INTO supersessions(generation_id, reason_code, superseded_at) "
-            "VALUES(?, ?, ?)",
-            (digest, reason, now),
-        )
+        result = _supersede_in_transaction(conn, digest, reason, now)
         conn.commit()
+        return result
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
 
+
+def _supersede_in_transaction(conn: sqlite3.Connection, digest: str, reason: str, now: str) -> dict[str, object]:
+    row = conn.execute(
+        "SELECT generation_id, job_id, generation_index, state FROM generations WHERE generation_id = ?",
+        (digest,),
+    ).fetchone()
+    if row is None:
+        raise PreReviewJobError("generation does not exist")
+    if row["state"] == "superseded":
+        existing = conn.execute(
+            "SELECT reason_code, superseded_at FROM supersessions WHERE generation_id = ?", (digest,),
+        ).fetchone()
+        if existing is None or existing["reason_code"] != reason:
+            raise PreReviewJobError("superseded generation audit record mismatch")
+        return {
+            "record_version": RECORD_VERSION, "generation_id": digest, "job_id": row["job_id"],
+            "generation_index": row["generation_index"], "state": "superseded", "reason_code": reason,
+            "superseded_at": existing["superseded_at"], "reused": True,
+        }
+    if row["state"] not in {"queued", "retryable_failure"}:
+        raise PreReviewJobError("only queued or Generation-stage retryable generation can be superseded")
+    newer = conn.execute(
+        "SELECT generation_id FROM generations WHERE job_id = ? AND generation_index > ? LIMIT 1",
+        (row["job_id"], row["generation_index"]),
+    ).fetchone()
+    if newer is not None:
+        raise PreReviewJobError("generation is not the current job generation")
+    running = conn.execute(
+        "SELECT COUNT(*) AS count FROM attempts WHERE generation_id = ? AND status = 'running'", (digest,),
+    ).fetchone()
+    outputs = conn.execute("SELECT COUNT(*) AS count FROM stage_outputs WHERE generation_id = ?", (digest,)).fetchone()
+    if int(running["count"]) != 0 or int(outputs["count"]) != 0:
+        raise PreReviewJobError("generation has running or selected output evidence and cannot be superseded")
+    attempts = conn.execute(
+        "SELECT stage, status FROM attempts WHERE generation_id = ? ORDER BY rowid", (digest,),
+    ).fetchall()
+    if row["state"] == "queued":
+        if attempts:
+            raise PreReviewJobError("queued generation has attempt evidence and cannot be superseded")
+    else:
+        if not attempts:
+            raise PreReviewJobError("retryable generation has no attempt evidence")
+        if any(item["stage"] != "generation" for item in attempts):
+            raise PreReviewJobError("only Generation-stage retryable evidence can be superseded")
+        if attempts[-1]["status"] not in {"retryable_failure", "interrupted"}:
+            raise PreReviewJobError("retryable generation latest attempt is not replaceable")
+    conn.execute("UPDATE generations SET state = 'superseded', updated_at = ? WHERE generation_id = ?", (now, digest))
+    conn.execute("INSERT INTO supersessions(generation_id, reason_code, superseded_at) VALUES(?, ?, ?)",
+                 (digest, reason, now))
     return {
         "record_version": RECORD_VERSION,
         "generation_id": digest,

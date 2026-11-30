@@ -65,17 +65,24 @@ from .planner_cadence import (
 )
 from .pre_review_job import (
     PreReviewJobError,
+    PreReviewRecipe,
     _connect_ro,
+    generation_selection_admission,
     parse_recipe,
     submit_job,
-    supersede_unstarted_generation,
 )
 from .human_projection import (
     emit_context_projection,
     emit_input_projection,
     emit_semantic_objective_context_projection,
+    projection_enabled,
 )
-from .planner_selection_binding import emit_binding as emit_submitted_selection_binding
+from .planner_selection_binding import (
+    SubmittedSelectionBinding,
+    emit_binding as emit_submitted_selection_binding,
+    require_saved_selection_bytes,
+    verify_recovering_assignment,
+)
 from .production_io import ProductionIOError, mirror_read_lock
 from .semantic_refresh import (
     SemanticRefreshError,
@@ -107,6 +114,7 @@ PROJECT_ROOT = "10-Project"
 SELECTION_DIR = "input-selections"
 STATE_FILE = "input-planner-state.json"
 PENDING_FILE = "input-planner-pending.json"
+_SKIPPED_SELECTION = frozenset({"existing_job_unassigned", "existing_job_other_selection"})
 OBJECTIVE_POLICY = "synthesize-v0"
 SEMANTIC_OBJECTIVE_POLICY = DEEP_KNOWLEDGE
 INPUT_MODE_LEGACY = "legacy"
@@ -655,7 +663,7 @@ def _parse_pending(data: bytes) -> dict[str, object]:
         or value["record_version"] != RECORD_VERSION
     ):
         raise AIInputPlannerError("pending planner properties do not match contract")
-    if value["phase"] not in {"prepared", "submitted"}:
+    if value["phase"] not in {"prepared", "submitted", *_SKIPPED_SELECTION}:
         raise AIInputPlannerError("pending planner phase is invalid")
     input_mode = value.get("input_mode", INPUT_MODE_LEGACY)
     if input_mode not in INPUT_MODES:
@@ -838,6 +846,42 @@ def _store_selection(ai_root: Path, selection: Selection) -> tuple[str, Path]:
     digest = sha256_bytes(data)
     path = _selection_dir(ai_root) / f"{digest}.selection.json"
     return digest, _store_immutable(path, data)
+
+
+def _verify_pending_legacy_selection(
+    ai_root: Path, pending: dict[str, object], before: PlannerState, after: PlannerState, *, committed: bool,
+) -> None:
+    """Recovery observes the original immutable Selection; it must never recreate it."""
+    policy = pending["selection_policy"]
+    if (
+        policy not in (COVERAGE_POLICY, RANDOM_POLICY)
+        or pending["objective_policy"] != OBJECTIVE_POLICY
+        or after.catalog_sha256 is None
+        or pending["epoch"] != after.coverage_epoch
+        or pending["cycle"] != before.cycle
+        or after.cycle != before.cycle + 1
+    ):
+        raise AIInputPlannerError("pending Legacy Selection disagrees with planner state")
+
+    seed = (_seed("random", after.catalog_sha256, before.cycle) if policy == RANDOM_POLICY
+            else _seed("coverage", after.catalog_sha256, after.coverage_epoch))
+    rows = _validate_pending_selected(pending["selected"])
+    expected = Selection(
+        policy=policy, objective_policy=OBJECTIVE_POLICY, catalog_sha256=after.catalog_sha256,
+        epoch=after.coverage_epoch, cycle=before.cycle, seed=seed,
+        entries=tuple(CatalogEntry(**row) for row in rows),
+    ).to_json_bytes()
+    digest = sha256_bytes(expected)
+    if digest != pending["selection_sha256"]:
+        raise AIInputPlannerError("pending Legacy Selection digest mismatch")
+
+    directory = _orchestration_root(ai_root) / SELECTION_DIR
+    try:
+        require_saved_selection_bytes(directory / f"{digest}.selection.json", expected)
+        if committed and pending["phase"] == "prepared":
+            raise ArtifactLifecycleError("committed Legacy Selection was never submitted")
+    except (ArtifactLifecycleError, OSError):
+        raise AIInputPlannerError("original Legacy Selection is unavailable or inconsistent") from None
 
 
 def _seed(*parts: object) -> str:
@@ -1131,6 +1175,65 @@ def _build_recipe(
     )
 
 
+def _submit_planned_job(
+    ai_root: Path, pending: dict[str, object], recipe: PreReviewRecipe, *, replaces_generation_id: str | None = None,
+) -> dict[str, object]:
+    """Capture opt-in at admission; later activation cannot qualify an existing job."""
+    selection = str(pending["selection_sha256"]) if projection_enabled(ai_root) else None
+    return submit_job(ai_root, context_sha256=str(pending["context_sha256"]), recipe=recipe,
+                      selection_sha256=selection, replaces_generation_id=replaces_generation_id)
+
+
+def _skip_reason(requested: str, first: str | None) -> str | None:
+    if first is None:
+        return "existing_job_unassigned"
+    return "existing_job_other_selection" if first != requested else None
+
+
+def _finish_skipped_selection(
+    ai_root: Path, pending: dict[str, object], after: PlannerState,
+) -> dict[str, object]:
+    """Consume only the candidate cursor, never an assignment, projection, or successful cadence."""
+    proposed = str(pending["selection_sha256"])
+    first = generation_selection_admission(
+        ai_root, str(pending["generation_id"]), job_id=str(pending["job_id"]),
+        context_sha256=str(pending["context_sha256"]), recipe_sha256=str(pending["recipe_sha256"]),
+    )
+    if _skip_reason(proposed, first) != pending["phase"]:
+        raise AIInputPlannerError("skipped Planner Selection no longer matches the admission")
+    current = _load_state(ai_root)
+    if current != after:
+        if current != _state_from_payload(pending["planner_state_before"], label="planner_state_before"):
+            raise AIInputPlannerError("skipped Planner Selection no longer matches the cursor")
+        _store_state(ai_root, after)
+    _clear_pending(ai_root)
+    return {
+        "event": "ai-input-planner", "status": pending["phase"], "input_mode": pending["input_mode"],
+        "job_id": pending["job_id"], "generation_id": pending["generation_id"], "created": False,
+        "context_sha256": pending["context_sha256"], "proposed_selection_sha256": proposed,
+        "first_selection_sha256": first, "projection_emitted": False,
+    }
+
+
+def _skip_existing_if_unassigned(
+    ai_root: Path, pending: dict[str, object], submitted: dict[str, object], after: PlannerState,
+) -> dict[str, object] | None:
+    if "first_selection_sha256" not in submitted:  # projection-disabled admission
+        return None
+    first = submitted["first_selection_sha256"]
+    if first is not None and not isinstance(first, str):
+        raise AIInputPlannerError("invalid first Planner Selection")
+    reason = _skip_reason(str(pending["selection_sha256"]), first)
+    if reason is None:
+        return None
+    if submitted["created"]:
+        raise AIInputPlannerError("new Planner Selection was not bound at admission")
+    skipped = dict(pending, phase=reason, job_id=submitted["job_id"],
+                   generation_id=submitted["generation_id"], recipe_sha256=submitted["recipe_sha256"])
+    _store_pending(ai_root, skipped)
+    return _finish_skipped_selection(ai_root, skipped, after)
+
+
 def _recover_pending_submission(
     ai_root: Path,
     *,
@@ -1180,6 +1283,26 @@ def _recover_pending_submission(
         label="planner_state_after",
     )
     current = _load_state(ai_root)
+    if current != before and current != after:
+        raise AIInputPlannerError(
+            "pending planner submission does not match current scheduler state"
+        )
+    if pending_mode == INPUT_MODE_LEGACY:
+        # Even a committed cursor is not proof of the original Selection.
+        # Verify before submission/supersession, cadence, projection, or
+        # clearing a journal whose state already matches the "after" state.
+        _verify_pending_legacy_selection(ai_root, pending, before, after, committed=current == after)
+    if pending["phase"] in _SKIPPED_SELECTION:
+        return _finish_skipped_selection(ai_root, pending, after)
+    if pending["phase"] == "submitted":
+        try:
+            verify_recovering_assignment(ai_root, SubmittedSelectionBinding(
+                case_id=str(pending["generation_id"]), job_id=str(pending["job_id"]),
+                context_sha256=str(pending["context_sha256"]), selection_sha256=str(pending["selection_sha256"]),
+                recipe_sha256=str(pending["recipe_sha256"]),
+            ), committed=current == after)
+        except (ArtifactLifecycleError, OSError):
+            raise AIInputPlannerError("original Planner Selection assignment unavailable or inconsistent") from None
     if current == after:
         record_submission(
             ai_root,
@@ -1196,11 +1319,6 @@ def _recover_pending_submission(
             "selection_sha256": pending["selection_sha256"],
             "context_sha256": pending["context_sha256"],
         }
-    if current != before:
-        raise AIInputPlannerError(
-            "pending planner submission does not match current scheduler state"
-        )
-
     if pending_mode == INPUT_MODE_SEMANTIC_DEEP:
         context = load_objective_context(
             ai_root,
@@ -1237,40 +1355,18 @@ def _recover_pending_submission(
         evaluator_model_revision=evaluator_model_revision,
     )
     recipe_sha = sha256_bytes(recipe.to_json_bytes())
-    superseded = False
-
-    if pending["phase"] == "submitted":
-        if pending["recipe_sha256"] != recipe_sha:
-            old_generation = pending["generation_id"]
-            assert isinstance(old_generation, str)
-            supersede_unstarted_generation(
-                ai_root,
-                old_generation,
-                reason_code="planner_revision_replaced",
-            )
-            superseded = True
-        submitted = submit_job(
-            ai_root,
-            context_sha256=str(pending["context_sha256"]),
-            recipe=recipe,
-        )
-        if pending["recipe_sha256"] == recipe_sha:
-            if (
-                submitted["job_id"] != pending["job_id"]
-                or submitted["generation_id"] != pending["generation_id"]
-            ):
-                raise AIInputPlannerError(
-                    "pending submitted job identity changed unexpectedly"
-                )
-    else:
-        submitted = submit_job(
-            ai_root,
-            context_sha256=str(pending["context_sha256"]),
-            recipe=recipe,
-        )
-
+    superseded = pending["phase"] == "submitted" and pending["recipe_sha256"] != recipe_sha
+    submitted = _submit_planned_job(ai_root, pending, recipe,
+                                    replaces_generation_id=str(pending["generation_id"]) if superseded else None)
+    if pending["phase"] == "submitted" and pending["recipe_sha256"] == recipe_sha and (
+        submitted["job_id"] != pending["job_id"] or submitted["generation_id"] != pending["generation_id"]
+    ):
+        raise AIInputPlannerError("pending submitted job identity changed unexpectedly")
     if submitted["recipe_sha256"] != recipe_sha:
         raise AIInputPlannerError("submitted recipe digest does not match current recipe")
+    skipped = _skip_existing_if_unassigned(ai_root, pending, submitted, after)
+    if skipped is not None:
+        return skipped
 
     record_submission(
         ai_root,
@@ -1617,15 +1713,14 @@ def plan_once(
             "generation_id": None,
         }
         _store_pending(ai_root, pending)
-        submitted = submit_job(
-            ai_root,
-            context_sha256=context_sha,
-            recipe=recipe,
-        )
+        submitted = _submit_planned_job(ai_root, pending, recipe)
         if submitted["recipe_sha256"] != recipe_sha:
             raise AIInputPlannerError(
                 "submitted semantic recipe digest does not match prepared recipe"
             )
+        skipped = _skip_existing_if_unassigned(ai_root, pending, submitted, next_state)
+        if skipped is not None:
+            return skipped
         record_submission(
             ai_root,
             submitted_at=str(pending["cadence_anchor_at"]),
@@ -1760,13 +1855,12 @@ def plan_once(
         "generation_id": None,
     }
     _store_pending(ai_root, pending)
-    submitted = submit_job(
-        ai_root,
-        context_sha256=context_sha,
-        recipe=recipe,
-    )
+    submitted = _submit_planned_job(ai_root, pending, recipe)
     if submitted["recipe_sha256"] != recipe_sha:
         raise AIInputPlannerError("submitted recipe digest does not match prepared recipe")
+    skipped = _skip_existing_if_unassigned(ai_root, pending, submitted, next_state)
+    if skipped is not None:
+        return skipped
     record_submission(
         ai_root,
         submitted_at=str(pending["cadence_anchor_at"]),
