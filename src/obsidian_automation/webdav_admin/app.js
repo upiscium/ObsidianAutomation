@@ -45,7 +45,7 @@
   async function api(method, url, body) {
     const headers = {};
     if (method === "POST") {
-      const session = await fetch("/api/v1/session", {credentials: "same-origin", cache: "no-store"});
+      const session = await fetch("/admin/webdav/api/v1/session", {credentials: "same-origin", cache: "no-store"});
       headers["X-Admin-CSRF"] = (await session.json()).csrf;
       headers["Content-Type"] = "application/json";
     }
@@ -85,7 +85,7 @@
     run.addEventListener("click", async () => {
       try {
         const body = input.value ? {password: input.value} : {};
-        const result = await api("POST", "/api/v1/users/" + user.name + "/password", body);
+        const result = await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/password", body);
         if (result.password) showSecret(result.name, result.password);
         setMessage("パスワードを再発行しました。接続している端末の設定も、更新してください。");
       } catch (e) { setMessage(describe(e.message)); }
@@ -109,7 +109,7 @@
       if (role !== user.role && !confirm("ユーザー " + user.name + " の権限を " + ROLE[role] + " にします。" +
           ROLE_HINT[role] + "このユーザーで接続している端末に、すぐ反映されます。よろしいですか。")) return;
       try {
-        await api("POST", "/api/v1/users/" + user.name + "/role", {role});
+        await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/role", {role});
         setMessage("権限を変更しました。");
       } catch (e) { setMessage(describe(e.message)); }
       await load();
@@ -125,7 +125,7 @@
     const holder = el("div", {className: "row-form"}, [input, save, cancel]);
     save.addEventListener("click", async () => {
       try {
-        await api("POST", "/api/v1/users/" + user.name + "/description", {description: input.value});
+        await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/description", {description: input.value});
         setMessage("説明を保存しました。");
       } catch (e) { setMessage(describe(e.message)); }
       await load();
@@ -136,7 +136,7 @@
 
   async function toggleLock(user) {
     try {
-      await api("POST", "/api/v1/users/" + user.name + "/lock", {locked: !user.locked});
+      await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/lock", {locked: !user.locked});
       setMessage(user.locked ? "ロックを解除しました。" : "ロックしました。");
     } catch (e) { setMessage(describe(e.message)); }
     await load();
@@ -146,7 +146,7 @@
     if (user.locked) { setMessage(describe("user_locked")); return; }
     if (!confirm("ユーザー " + user.name + " を削除します。このユーザーで接続している端末は、すぐに接続できなくなります。よろしいですか。")) return;
     try {
-      await api("POST", "/api/v1/users/" + user.name + "/delete", {confirm: user.name});
+      await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/delete", {confirm: user.name});
       setMessage("削除しました。");
     } catch (e) { setMessage(describe(e.message)); }
     await load();
@@ -191,7 +191,7 @@
   }
 
   async function load() {
-    try { render(await api("GET", "/api/v1/users")); }
+    try { render(await api("GET", "/admin/webdav/api/v1/users")); }
     catch (e) { setMessage(describe(e.message)); }
   }
 
@@ -206,7 +206,7 @@
     const roleLabel = document.getElementById("create-role-label");
     if (role && roleLabel && !roleLabel.hidden) body.role = role.value;
     try {
-      const result = await api("POST", "/api/v1/users", body);
+      const result = await api("POST", "/admin/webdav/api/v1/users", body);
       if (result.password) showSecret(result.name, result.password);
       name.value = description.value = password.value = "";
       setMessage("ユーザーを追加しました。");

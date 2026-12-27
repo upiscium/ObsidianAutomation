@@ -43,8 +43,8 @@ async function mount({post, confirmAnswer = true, list = users} = {}) {
   const calls = {fetch: [], confirm: [], clipboard: []};
   const fetch = async (url, options = {}) => {
     calls.fetch.push({url: String(url), options});
-    if (url === "/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
-    if (url === "/api/v1/users" && !options.method || options.method === "GET") {
+    if (url === "/admin/webdav/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
+    if (url === "/admin/webdav/api/v1/users" && !options.method || options.method === "GET") {
       return {ok: true, async json() { return {users: list}; }};
     }
     return post ? post(url, options) : {ok: true, async json() { return {name: "x", password: null}; }};
@@ -59,7 +59,7 @@ async function mount({post, confirmAnswer = true, list = users} = {}) {
   await tick();
   return {ids, calls};
 }
-const posts = (calls) => calls.fetch.filter((c) => c.options.method === "POST" && c.url !== "/api/v1/session");
+const posts = (calls) => calls.fetch.filter((c) => c.options.method === "POST" && c.url !== "/admin/webdav/api/v1/session");
 const button = (root, label) => findAll(root, (n) => n.tag === "button" && n.textContent === label)[0];
 // operations sit in a three-dot menu: open it for a row (0 = first user), then pick the item
 const kebabs = (root) => findAll(root, (n) => n.tag === "button" && n.textContent === "⋮");
@@ -88,7 +88,7 @@ test("creating a user sends the CSRF token, shows a generated password once, and
   await tick();
   assert.equal(prevented, true);
   const sent = posts(calls)[0];
-  assert.equal(sent.url, "/api/v1/users");
+  assert.equal(sent.url, "/admin/webdav/api/v1/users");
   assert.equal(sent.options.headers["X-Admin-CSRF"], "tok");
   assert.deepEqual(JSON.parse(sent.options.body), {name: "vault-new", description: "テスト"});
   assert.equal(ids.secret.hidden, false);
@@ -123,7 +123,7 @@ test("deleting asks for confirmation naming the effect; cancelling sends nothing
   menuItem(accepted.ids.users, "削除").listeners.click();
   await tick();
   const sent = posts(accepted.calls)[0];
-  assert.equal(sent.url, "/api/v1/users/vault-desktop/delete");
+  assert.equal(sent.url, "/admin/webdav/api/v1/users/vault-desktop/delete");
   assert.deepEqual(JSON.parse(sent.options.body), {confirm: "vault-desktop"});
 });
 
@@ -134,7 +134,7 @@ test("resetting a password auto-generates by default and shows it once", async (
   button(ids.users, "再発行する").listeners.click();
   await tick();
   const sent = posts(calls)[0];
-  assert.equal(sent.url, "/api/v1/users/vault-desktop/password");
+  assert.equal(sent.url, "/admin/webdav/api/v1/users/vault-desktop/password");
   assert.deepEqual(JSON.parse(sent.options.body), {});
   assert.match(allText(ids.secret), new RegExp(FRESH));
 });
@@ -147,7 +147,7 @@ test("editing the description posts only the description", async () => {
   button(ids.users, "保存する").listeners.click();
   await tick();
   const sent = posts(calls)[0];
-  assert.equal(sent.url, "/api/v1/users/vault-desktop/description");
+  assert.equal(sent.url, "/admin/webdav/api/v1/users/vault-desktop/description");
   assert.deepEqual(JSON.parse(sent.options.body), {description: "新しい説明"});
 });
 
@@ -175,7 +175,7 @@ test("operations sit behind a three-dot button; locking toggles and a locked use
   menuItem(ids.users, "ロックを解除", 1).listeners.click();
   await tick();
   const unlock = posts(calls)[0];
-  assert.equal(unlock.url, "/api/v1/users/vault-oa/lock");
+  assert.equal(unlock.url, "/admin/webdav/api/v1/users/vault-oa/lock");
   assert.deepEqual(JSON.parse(unlock.options.body), {locked: false});
   menuItem(ids.users, "ロックする", 0).listeners.click();
   await tick();
@@ -205,7 +205,7 @@ test("roles: shown in the list, picked on create, changed from the menu with a c
   await tick();
   assert.match(calls.confirm[0], /Disable.*すべて拒否/);
   const sent = posts(calls)[1];
-  assert.equal(sent.url, "/api/v1/users/reader-one/role");
+  assert.equal(sent.url, "/admin/webdav/api/v1/users/reader-one/role");
   assert.deepEqual(JSON.parse(sent.options.body), {role: "off"});
 });
 

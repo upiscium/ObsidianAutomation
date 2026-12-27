@@ -40,7 +40,7 @@ from importlib.resources import files
 from pathlib import Path
 
 NAME = re.compile(r"[a-z][a-z0-9._-]{2,31}\Z")
-_USER_ROUTE = re.compile(r"/api/v1/users/([a-z][a-z0-9._-]{2,31})/(password|description|lock|role|delete)\Z")
+_USER_ROUTE = re.compile(r"/admin/webdav/api/v1/users/([a-z][a-z0-9._-]{2,31})/(password|description|lock|role|delete)\Z")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
 MAX_DESCRIPTION = 80
 # Access levels. Apache reads them from a group file (one line per group); a user in
@@ -54,10 +54,16 @@ MAX_BODY = 4096
 THROTTLE_FAILURES, THROTTLE_SECONDS = 5, 600
 CSRF_SECONDS, CSRF_MAX = 600, 64
 _JSON = "application/json; charset=utf-8"
+# Page, assets and API share one prefix, so a proxy can put this page beside the main
+# management page (``/admin/``) on the same name as the Vault.
+_PAGE = "/admin/webdav/"
+# Old bookmark and the parents of the page, for a name that serves this process alone.
+# Temporary (302): a cached permanent redirect would outlive a rollback.
+_REDIRECTS = ("/", "/admin", "/admin/", "/admin/webdav")
 _ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/static/webdav-admin.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/static/webdav-admin.css": ("app.css", "text/css; charset=utf-8"),
+    _PAGE: ("index.html", "text/html; charset=utf-8"),
+    "/admin/webdav/static/webdav-admin.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/admin/webdav/static/webdav-admin.css": ("app.css", "text/css; charset=utf-8"),
 }
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -518,7 +524,10 @@ class Handler(BaseHTTPRequestHandler):
             except (binascii.Error, UnicodeDecodeError, ValueError):
                 user = password = ""
         if not server.auth.check(user, password):
-            server.auth.fail(ip)
+            # A first visit (or a restored tab) carries no password: that is not a guess, and
+            # this login may guard every page under /admin/ (auth_request in the proxy).
+            if header:
+                server.auth.fail(ip)
             server.store.audit("login", None, False, ip, "bad_credentials")
             self._error(401, "authentication_required",
                         {"WWW-Authenticate": 'Basic realm="WebDAV user admin", charset="UTF-8"'})
@@ -566,9 +575,11 @@ class Handler(BaseHTTPRequestHandler):
                 filename, mime = _ASSETS[self.path]
                 self._send(200, files("obsidian_automation").joinpath(
                     "webdav_admin", filename).read_bytes(), mime)
-            elif self.path == "/api/v1/session":
+            elif self.path in _REDIRECTS:
+                self._send(302, b"", "text/plain; charset=utf-8", {"Location": _PAGE})
+            elif self.path == "/admin/webdav/api/v1/session":
                 self._send(200, {"csrf": self.server.csrf.issue()})
-            elif self.path == "/api/v1/users":
+            elif self.path == "/admin/webdav/api/v1/users":
                 store = self.server.store
                 self._send(200, {"users": store.list_users()})
             else:
@@ -584,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         store, ip = self.server.store, self._client_ip()
         target = _USER_ROUTE.fullmatch(path)
-        if path != "/api/v1/users" and target is None:
+        if path != "/admin/webdav/api/v1/users" and target is None:
             self._error(404, "not_found")
             return
         if not self._write_guard():

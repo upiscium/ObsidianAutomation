@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -280,7 +281,7 @@ class Api:
             headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         if method == "POST":
             if csrf == "auto":
-                csrf = json.loads(self.call("GET", "/api/v1/session")[1])["csrf"]
+                csrf = json.loads(self.call("GET", "/admin/webdav/api/v1/session")[1])["csrf"]
             if csrf:
                 headers["X-Admin-CSRF"] = csrf
             if origin == "auto":
@@ -309,26 +310,26 @@ def jbody(result):
 
 
 def test_authentication_is_required_and_only_the_admin_account_is_accepted(api):
-    status, _, headers = api.call("GET", "/api/v1/users", password=None)
+    status, _, headers = api.call("GET", "/admin/webdav/api/v1/users", password=None)
     assert status == 401 and "Basic" in headers["WWW-Authenticate"]
-    assert api.call("GET", "/api/v1/users", password=pw("wrong-1"))[0] == 401
-    assert api.call("GET", "/api/v1/users", user="vault-oa", password=pw("initial-vault-oa"))[0] == 401
-    assert api.call("GET", "/api/v1/users")[0] == 200
+    assert api.call("GET", "/admin/webdav/api/v1/users", password=pw("wrong-1"))[0] == 401
+    assert api.call("GET", "/admin/webdav/api/v1/users", user="vault-oa", password=pw("initial-vault-oa"))[0] == 401
+    assert api.call("GET", "/admin/webdav/api/v1/users")[0] == 200
     # a WebDAV user's own password never opens the admin
-    assert api.call("GET", "/api/v1/users", user="admin", password=pw("initial-vault-desktop"))[0] == 401
+    assert api.call("GET", "/admin/webdav/api/v1/users", user="admin", password=pw("initial-vault-desktop"))[0] == 401
 
 
 def test_only_listed_client_addresses_and_host_names_are_served(tmp_path, fake_bin):
     outside = Api(tmp_path, fake_bin, allow_ips=("10.9.9.9",))
     try:
-        assert outside.call("GET", "/api/v1/users")[0] == 403
-        assert jbody(outside.call("GET", "/api/v1/users")) == {"error": "source_rejected"}
+        assert outside.call("GET", "/admin/webdav/api/v1/users")[0] == 403
+        assert jbody(outside.call("GET", "/admin/webdav/api/v1/users")) == {"error": "source_rejected"}
     finally:
         outside.close()
 
 
 def test_a_foreign_host_header_is_rejected(api):
-    assert jbody(api.call("GET", "/api/v1/users", host="evil.example")) == {"error": "host_rejected"}
+    assert jbody(api.call("GET", "/admin/webdav/api/v1/users", host="evil.example")) == {"error": "host_rejected"}
 
 
 def test_failed_logins_are_throttled_then_forgiven_after_the_window(tmp_path, fake_bin):
@@ -336,49 +337,49 @@ def test_failed_logins_are_throttled_then_forgiven_after_the_window(tmp_path, fa
     api = Api(tmp_path, fake_bin, clock=clock)
     try:
         for _ in range(5):
-            assert api.call("GET", "/api/v1/users", password=pw("bad-1"))[0] == 401
-        status, _, headers = api.call("GET", "/api/v1/users")  # even the right password
+            assert api.call("GET", "/admin/webdav/api/v1/users", password=pw("bad-1"))[0] == 401
+        status, _, headers = api.call("GET", "/admin/webdav/api/v1/users")  # even the right password
         assert status == 429 and "Retry-After" in headers
         clock.now += admin.THROTTLE_SECONDS + 1
-        assert api.call("GET", "/api/v1/users")[0] == 200
+        assert api.call("GET", "/admin/webdav/api/v1/users")[0] == 200
     finally:
         api.close()
 
 
 def test_writes_need_the_exact_origin_and_a_one_use_csrf_token(api):
     payload = {"name": "vault-new"}
-    assert jbody(api.call("POST", "/api/v1/users", payload=payload, origin=None)) == {"error": "origin_rejected"}
-    assert api.call("POST", "/api/v1/users", payload=payload, origin="https://evil.example")[0] == 403
-    assert api.call("POST", "/api/v1/users", payload=payload, csrf=None)[0] == 403
-    token = jbody(api.call("GET", "/api/v1/session"))["csrf"]
-    assert api.call("POST", "/api/v1/users", payload=payload, csrf=token)[0] == 200
-    assert api.call("POST", "/api/v1/users", payload={"name": "vault-two"}, csrf=token)[0] == 403  # reused
+    assert jbody(api.call("POST", "/admin/webdav/api/v1/users", payload=payload, origin=None)) == {"error": "origin_rejected"}
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload=payload, origin="https://evil.example")[0] == 403
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload=payload, csrf=None)[0] == 403
+    token = jbody(api.call("GET", "/admin/webdav/api/v1/session"))["csrf"]
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload=payload, csrf=token)[0] == 200
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-two"}, csrf=token)[0] == 403  # reused
 
 
 def test_create_edit_reset_and_delete_over_http(api, capsys):
-    status, data, headers = api.call("POST", "/api/v1/users", payload={"name": "vault-phone", "description": "電話"})
+    status, data, headers = api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-phone", "description": "電話"})
     created = json.loads(data)
     assert status == 200 and len(created["password"]) >= 20
     assert headers["Cache-Control"] == "no-store" and "default-src 'none'" in headers["Content-Security-Policy"]
-    listing = jbody(api.call("GET", "/api/v1/users"))
+    listing = jbody(api.call("GET", "/admin/webdav/api/v1/users"))
     entry = next(u for u in listing["users"] if u["name"] == "vault-phone")
     assert entry["description"] == "電話" and created["password"] not in json.dumps(listing)
     assert "protected" not in listing
     assert {u["name"]: u["locked"] for u in listing["users"]}["vault-oa"] is True
     assert entry["locked"] is False
-    assert api.call("POST", "/api/v1/users/vault-phone/description",
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/description",
                     payload={"description": "スマホ"})[0] == 200
-    again = jbody(api.call("POST", "/api/v1/users/vault-phone/password", payload={}))
+    again = jbody(api.call("POST", "/admin/webdav/api/v1/users/vault-phone/password", payload={}))
     assert again["password"] and again["password"] != created["password"]
-    given = jbody(api.call("POST", "/api/v1/users/vault-phone/password",
+    given = jbody(api.call("POST", "/admin/webdav/api/v1/users/vault-phone/password",
                            payload={"password": pw("own-1")}))
     assert given["password"] is None
-    assert api.call("POST", "/api/v1/users/vault-phone/delete", payload={"confirm": "wrong"})[0] == 400
-    assert api.call("POST", "/api/v1/users/vault-phone/delete", payload={"confirm": "vault-phone"})[0] == 200
-    assert api.call("POST", "/api/v1/users/vault-oa/delete", payload={"confirm": "vault-oa"})[0] == 409
-    assert api.call("POST", "/api/v1/users/vault-oa/lock", payload={"locked": "yes"})[0] == 400
-    assert jbody(api.call("POST", "/api/v1/users/vault-oa/lock", payload={"locked": False}))["locked"] is False
-    assert api.call("POST", "/api/v1/users/vault-oa/lock", payload={"locked": True})[0] == 200
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/delete", payload={"confirm": "wrong"})[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/delete", payload={"confirm": "vault-phone"})[0] == 200
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-oa/delete", payload={"confirm": "vault-oa"})[0] == 409
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-oa/lock", payload={"locked": "yes"})[0] == 400
+    assert jbody(api.call("POST", "/admin/webdav/api/v1/users/vault-oa/lock", payload={"locked": False}))["locked"] is False
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-oa/lock", payload={"locked": True})[0] == 200
     # no secret ever reaches the server log or the audit log
     logs = capsys.readouterr().err + (api.store.state / "audit.log").read_text()
     for secret in (created["password"], again["password"], pw("own-1"), ADMIN_PASSWORD):
@@ -389,25 +390,61 @@ def test_create_edit_reset_and_delete_over_http(api, capsys):
 
 
 def test_bad_requests_routes_and_methods_are_refused(api):
-    assert api.call("POST", "/api/v1/users", payload={"name": "vault-new", "extra": 1})[0] == 400
-    assert api.call("POST", "/api/v1/users", payload={})[0] == 400
-    assert api.call("POST", "/api/v1/users", raw="not json")[0] == 400
-    assert api.call("POST", "/api/v1/users", payload={"name": "vault-new"}, content_type="text/plain")[0] == 400
-    assert api.call("POST", "/api/v1/users", raw=json.dumps({"name": "x" * 5000}))[0] == 400
-    assert api.call("POST", "/api/v1/users/vault-oa/unknown", payload={})[0] == 404
-    assert api.call("POST", "/api/v1/users/UPPER/delete", payload={"confirm": "UPPER"})[0] == 404
-    assert api.call("GET", "/api/v1/users?x=1")[0] == 404
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-new", "extra": 1})[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload={})[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users", raw="not json")[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-new"}, content_type="text/plain")[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users", raw=json.dumps({"name": "x" * 5000}))[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-oa/unknown", payload={})[0] == 404
+    assert api.call("POST", "/admin/webdav/api/v1/users/UPPER/delete", payload={"confirm": "UPPER"})[0] == 404
+    assert api.call("GET", "/admin/webdav/api/v1/users?x=1")[0] == 404
     assert api.call("GET", "/nope")[0] == 404
     for method in ("PUT", "DELETE", "HEAD"):
-        assert api.call(method, "/api/v1/users")[0] == 405
+        assert api.call(method, "/admin/webdav/api/v1/users")[0] == 405
+
+
+def test_a_visit_without_a_password_is_refused_but_is_not_a_failed_login(api):
+    for _ in range(8):  # restored tabs, a proxy asking for the first page
+        assert api.call("GET", "/admin/webdav/", password=None)[0] == 401
+    assert api.call("GET", "/admin/webdav/")[0] == 200
+    for _ in range(5):  # another account's password still counts
+        assert api.call("GET", "/admin/webdav/", user="vault-oa", password=pw("initial-vault-oa"))[0] == 401
+    assert api.call("GET", "/admin/webdav/", password=None)[0] == 429
+    assert api.call("GET", "/admin/webdav/")[0] == 429
 
 
 def test_the_page_and_its_assets_are_served_behind_the_login(api):
-    assert api.call("GET", "/", password=None)[0] == 401
-    status, body, headers = api.call("GET", "/")
+    assert api.call("GET", "/admin/webdav/", password=None)[0] == 401
+    status, body, headers = api.call("GET", "/admin/webdav/")
     assert status == 200 and "WebDAV ユーザー管理".encode() in body and headers["Content-Type"].startswith("text/html")
-    assert api.call("GET", "/static/webdav-admin.js")[0] == 200
-    assert api.call("GET", "/static/webdav-admin.css")[0] == 200
+    assert api.call("GET", "/admin/webdav/static/webdav-admin.js")[0] == 200
+    assert api.call("GET", "/admin/webdav/static/webdav-admin.css")[0] == 200
+
+
+def test_the_old_address_redirects_and_nothing_else_answers_outside_the_prefix(api):
+    for path in ("/", "/admin", "/admin/", "/admin/webdav"):
+        status, body, headers = api.call("GET", path)
+        assert (status, body, headers["Location"]) == (302, b"", "/admin/webdav/")
+        assert headers["Cache-Control"] == "no-store"  # a rollback must not meet a cached redirect
+        assert api.call("GET", path, password=None)[0] == 401  # the redirect is behind the login too
+        assert jbody(api.call("GET", path, host="evil.example")) == {"error": "host_rejected"}
+    for path in ("/static/webdav-admin.js", "/static/webdav-admin.css", "/api/v1/session",
+                 "/api/v1/users", "/admin/api/v1/users", "/admin/webdav/index.html",
+                 "/admin/webdavx", "/admin/webdav//", "/admin/webdav/?x=1"):
+        assert api.call("GET", path)[0] == 404
+    before = api.users.read_text()
+    for path in ("/", "/admin/", "/admin/webdav/", "/api/v1/users", "/admin/api/v1/users",
+                 "/api/v1/users/vault-desktop/delete"):
+        assert api.call("POST", path, payload={"name": "vault-new"})[0] == 404
+    assert api.users.read_text() == before
+
+
+def test_every_address_in_the_page_and_script_is_under_the_prefix(api):
+    page = api.call("GET", "/admin/webdav/")[1].decode()
+    links = re.findall(r'(?:href|src)="([^"]+)"', page)
+    assert len(links) == 2 and all(api.call("GET", link)[0] == 200 for link in links)
+    script = api.call("GET", "/admin/webdav/static/webdav-admin.js")[1].decode()
+    assert script.count("/api/v1/") == script.count('"/admin/webdav/api/v1/') > 0
 
 
 def test_server_refuses_a_public_bind_and_a_missing_host_list(tmp_path, fake_bin):
@@ -422,7 +459,7 @@ def test_server_refuses_a_public_bind_and_a_missing_host_list(tmp_path, fake_bin
 
 
 def test_state_files_are_private(api):
-    api.call("POST", "/api/v1/users", payload={"name": "vault-new"})
+    api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-new"})
     for path in (api.store.state / "users.json", api.store.state / "audit.log"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(api.store.state.stat().st_mode) == 0o700
@@ -434,7 +471,7 @@ def _call_as(api, forwarded, **kwargs):
     password = kwargs.get("password", ADMIN_PASSWORD)
     headers = {"Host": HOST, "X-Forwarded-For": forwarded,
                "Authorization": "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()}
-    conn.request("GET", "/api/v1/users", headers=headers)
+    conn.request("GET", "/admin/webdav/api/v1/users", headers=headers)
     response = conn.getresponse()
     response.read()
     status = response.status
@@ -458,17 +495,17 @@ def test_the_throttle_is_per_real_client_behind_the_proxy_not_per_proxy(tmp_path
 
 
 def test_the_audit_names_the_real_client_and_a_control_character_password_never_passes(api):
-    api.call("POST", "/api/v1/users", payload={"name": "vault-new"})
+    api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-new"})
     conn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=5)
-    conn.request("GET", "/api/v1/users", headers={
+    conn.request("GET", "/admin/webdav/api/v1/users", headers={
         "Host": HOST, "X-Forwarded-For": "192.168.0.42",
         "Authorization": "Basic " + base64.b64encode(
             f"admin:{ADMIN_PASSWORD}\nanything".encode()).decode()})
     assert conn.getresponse().status == 401  # a newline cannot smuggle a second stdin line
     conn.close()
-    token = jbody(api.call("GET", "/api/v1/session"))["csrf"]
+    token = jbody(api.call("GET", "/admin/webdav/api/v1/session"))["csrf"]
     conn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=5)
-    conn.request("POST", "/api/v1/users", body=json.dumps({"name": "vault-fwd"}), headers={
+    conn.request("POST", "/admin/webdav/api/v1/users", body=json.dumps({"name": "vault-fwd"}), headers={
         "Host": HOST, "X-Forwarded-For": "192.168.0.42", "Origin": f"https://{HOST}",
         "X-Admin-CSRF": token, "Content-Type": "application/json",
         "Authorization": "Basic " + base64.b64encode(f"admin:{ADMIN_PASSWORD}".encode()).decode()})
@@ -571,11 +608,11 @@ def test_without_a_group_file_roles_do_not_exist(kit):
 def test_role_over_http_with_the_audit_trail(api, tmp_path):
     (tmp_path / "authz").mkdir()
     api.store.groups = tmp_path / "authz" / "groups"
-    assert api.call("POST", "/api/v1/users", payload={"name": "vault-phone", "role": "ro"})[0] == 200
-    entry = next(u for u in jbody(api.call("GET", "/api/v1/users"))["users"] if u["name"] == "vault-phone")
+    assert api.call("POST", "/admin/webdav/api/v1/users", payload={"name": "vault-phone", "role": "ro"})[0] == 200
+    entry = next(u for u in jbody(api.call("GET", "/admin/webdav/api/v1/users"))["users"] if u["name"] == "vault-phone")
     assert entry["role"] == "ro"
-    assert api.call("POST", "/api/v1/users/vault-phone/role", payload={"role": "off"})[0] == 200
-    assert api.call("POST", "/api/v1/users/vault-phone/role", payload={"role": "root"})[0] == 400
-    assert api.call("POST", "/api/v1/users/vault-phone/role", payload={"role": "rw", "x": 1})[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/role", payload={"role": "off"})[0] == 200
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/role", payload={"role": "root"})[0] == 400
+    assert api.call("POST", "/admin/webdav/api/v1/users/vault-phone/role", payload={"role": "rw", "x": 1})[0] == 400
     audit = [json.loads(line) for line in (api.store.state / "audit.log").read_text().splitlines()]
     assert "role_off" in {a["action"] for a in audit}
