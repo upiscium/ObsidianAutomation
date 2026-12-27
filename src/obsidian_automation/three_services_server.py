@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import secrets
 import threading
 import time
@@ -46,6 +47,9 @@ _PREFIX = "/admin"
 _REDIRECTS = ("/", _PREFIX)
 # Also answered outside the prefix: read-only, counts and times only, for monitoring.
 _MONITORING = "/api/v1/health"
+# A browser sends Host in lower case. Anything else would never match, or (empty) match a
+# request without a name, so it is refused at the start.
+_HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?")
 # The WebDAV account page is another process; its link shows only when the proxy serves
 # both under one name (``--webdav-admin-link``).
 _WEBDAV_LINK = b'<a id="webdav-admin-link" href="/admin/webdav/"'
@@ -780,6 +784,9 @@ def make_server(*, port=8370, bind_address="127.0.0.1",
         or not (ip.is_loopback or any(ip in ipaddress.ip_network(net)
                                      for net in rfc1918))):
         raise ValueError("private_bind_required")
+    if isinstance(allowed_hosts, str) or not all(
+            _HOST_NAME.fullmatch(name) for name in allowed_hosts):
+        raise ValueError("invalid_allowed_host")
     server = ThreeServicesServer((bind_address, port), Handler)
     server.csrf = CsrfTokens()
     server.allowed_hosts = frozenset(allowed_hosts)

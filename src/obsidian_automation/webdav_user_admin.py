@@ -525,10 +525,11 @@ class Handler(BaseHTTPRequestHandler):
                 user = password = ""
         if not server.auth.check(user, password):
             # A first visit (or a restored tab) carries no password: that is not a guess, and
-            # this login may guard every page under /admin/ (auth_request in the proxy).
+            # this login may guard every page under /admin/ (auth_request in the proxy). It is
+            # not audited either: nothing would bound the log.
             if header:
                 server.auth.fail(ip)
-            server.store.audit("login", None, False, ip, "bad_credentials")
+                server.store.audit("login", None, False, ip, "bad_credentials")
             self._error(401, "authentication_required",
                         {"WWW-Authenticate": 'Basic realm="WebDAV user admin", charset="UTF-8"'})
             return False

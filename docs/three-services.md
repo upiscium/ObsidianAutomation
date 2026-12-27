@@ -127,7 +127,7 @@ on the bound address keeps working; everything else there is `404` (`405` for a 
 
 Routes for Formatter, B3, AI, ChatGPT Import, old systemd operations, and
 `/admin/api/v1/workflows` are **not mounted**. All mutable routes require an Origin
-matching the bound HTTP Host and a one-use CSRF token. No arbitrary host path,
+matching the bound HTTP Host (or `https://NAME` for an `--allowed-host`) and a one-use CSRF token. No arbitrary host path,
 unit name, command or script is accepted.
 
 ## Under the Vault's own name (`/admin/`)
@@ -140,6 +140,7 @@ the app with `--allowed-host NAME` and `--webdav-admin-link`, the account page w
 * match `/admin/` and `/admin/webdav/` ahead of any asset-cache rule (nginx: `location ^~`),
   plus the exact paths `/admin` and `/admin/webdav`, and leave every other path to the Vault;
 * pass `Host` and `Origin` unchanged. A proxy that rewrites `Origin` voids the Origin check;
+* set `X-Forwarded-For` for the account page, whose failed-login limit is per client;
 * allow the chat-history upload (2 GiB, up to 1 h) if that panel is on.
 
 **The Vault becomes the same origin as this page.** Without a countermeasure, a script inside
@@ -148,13 +149,23 @@ token and can run any action here, and in the account page while the administrat
 in. Install `configs/apache-vault-isolation.conf.example` on the Vault's Apache **before** the
 proxy serves `/admin/`: `Content-Security-Policy: sandbox` takes the origin away from every
 Vault response. Its cost: an HTML file opened straight from the Vault runs no script, and some
-browsers do not show a PDF in place. WebDAV clients ignore the header.
+browsers do not show a PDF in place. WebDAV clients ignore the header. A copy that a browser
+cached earlier has no such header: clear the browser's data for that name once.
 
 A Vault folder named exactly `admin` at the top level is hidden from WebDAV clients. Check that
 there is none; the same example refuses to create one.
 
 This app has no login of its own; put one in front of `/admin/` if the Vault's name is reachable
-by more people than the bound address.
+by more people than the bound address. The login of the account page can guard both
+(nginx `auth_request`):
+
+* ask for exactly `/admin/webdav/` with `GET` and no body, and pass `Host` and `X-Forwarded-For`
+  there too. The other addresses of the account page redirect or issue a CSRF token;
+* nginx answers `500` when the account page says `429` (too many failed logins) or is down. Show
+  a message with `error_page 500`;
+* do not ask for the login at `/admin` itself, only redirect. A challenge there would extend the
+  administrator's login to the whole name, and browsers would send it to the Vault;
+* clear `Authorization` before the request goes to this app.
 
 ## Core Promotion safety
 

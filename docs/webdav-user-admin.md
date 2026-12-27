@@ -24,7 +24,7 @@ The user name cannot be changed (a rename is a new user with a new password).
 
 - The administrator is a **separate account** with its own password file; a WebDAV user can
   never administer. Five failed logins from one client block that client for ten minutes (a
-  request without any password is refused but not counted). Behind
+  request without any password is refused but neither counted nor logged). Behind
   NPM the client is the right-most `X-Forwarded-For` entry (the one NPM itself appended; an
   unparsable value falls back to the NPM address), so one LAN user cannot lock the others out,
   and the audit log names the real client. Control characters in a password are refused.

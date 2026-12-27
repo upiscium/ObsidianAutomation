@@ -11,7 +11,8 @@ LoadModule headers_module /usr/lib/apache2/modules/mod_headers.so
 </Location>
 
 # The proxy never sends /admin here. This also refuses a MOVE or COPY whose Destination is
-# /admin, which would create a folder that no WebDAV client can reach.
+# /admin, which would create a folder that no WebDAV client can reach. Keep it after any other
+# <Location> with its own Require: the last one wins.
 <LocationMatch "^/admin(/|$)">
     Require all denied
 </LocationMatch>

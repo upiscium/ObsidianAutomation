@@ -5,6 +5,8 @@ import re
 import threading
 from contextlib import contextmanager
 
+import pytest
+
 from obsidian_automation.three_services_server import make_server
 
 
@@ -180,6 +182,13 @@ def test_a_proxied_name_needs_its_own_https_origin():
         assert run(port, f"127.0.0.1:{port}", f"http://127.0.0.1:{port}") == 202
         assert run(port, f"127.0.0.1:{port}", f"https://{name}") == 403
         assert raw(port, "GET", "/admin/", [("Host", "other.example")])[0] == 403
+
+
+@pytest.mark.parametrize("hosts", [[""], ["Vault.example"], ["https://vault.example"], ["*"],
+                                   ["vault.example/"], ["vault.example\n"], "vault.example"])
+def test_an_allowed_host_that_can_never_match_is_refused_at_the_start(hosts):
+    with pytest.raises(ValueError, match="invalid_allowed_host"):
+        make_server(port=0, allowed_hosts=hosts)
 
 
 def test_the_webdav_account_link_is_hidden_unless_enabled():

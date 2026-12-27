@@ -406,9 +406,11 @@ def test_bad_requests_routes_and_methods_are_refused(api):
 def test_a_visit_without_a_password_is_refused_but_is_not_a_failed_login(api):
     for _ in range(8):  # restored tabs, a proxy asking for the first page
         assert api.call("GET", "/admin/webdav/", password=None)[0] == 401
+    assert not (api.store.state / "audit.log").exists()  # visits must not grow the log
     assert api.call("GET", "/admin/webdav/")[0] == 200
     for _ in range(5):  # another account's password still counts
         assert api.call("GET", "/admin/webdav/", user="vault-oa", password=pw("initial-vault-oa"))[0] == 401
+    assert len((api.store.state / "audit.log").read_text().splitlines()) == 5
     assert api.call("GET", "/admin/webdav/", password=None)[0] == 429
     assert api.call("GET", "/admin/webdav/")[0] == 429
 
