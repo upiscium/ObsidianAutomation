@@ -294,7 +294,7 @@ class Api:
     def post(self, path, payload, *, csrf=True, origin=True):
         token = None
         if csrf:
-            _, body = request(self.port, "GET", "/api/v1/session")
+            _, body = request(self.port, "GET", "/admin/api/v1/session")
             token = json.loads(body)["csrf"]
         code, body = request(self.port, "POST", path, payload=payload, csrf=token,
                              origin=ORIGIN.format(port=self.port) if origin else None)
@@ -304,36 +304,36 @@ class Api:
 def test_routes_are_off_without_the_service_and_guarded_with_it(env):
     off = Api(None)
     try:
-        assert request(off.port, "GET", "/api/v1/knowledge")[0] == 503
-        assert off.post("/api/v1/knowledge/conversations", {})[0] == 503
-        code, page = request(off.port, "GET", "/")
-        assert code == 200 and b"/static/knowledge.js" in page
+        assert request(off.port, "GET", "/admin/api/v1/knowledge")[0] == 503
+        assert off.post("/admin/api/v1/knowledge/conversations", {})[0] == 503
+        code, page = request(off.port, "GET", "/admin/")
+        assert code == 200 and b"/admin/static/knowledge.js" in page
     finally:
         off.close()
     env.import_zip([claude("a", "2026-01-01")])
     on = Api(env.service)
     try:
-        code, body = request(on.port, "GET", "/api/v1/knowledge")
+        code, body = request(on.port, "GET", "/admin/api/v1/knowledge")
         assert code == 200 and json.loads(body)["enabled"] is True
-        assert request(on.port, "GET", "/static/knowledge.js")[0] == 200
-        for path, payload in (("/api/v1/knowledge/conversations", {}),
-                              ("/api/v1/knowledge/runs", {"archive": "a" * 64, "index": 0}),
-                              ("/api/v1/knowledge/settings", {"enabled": True})):
+        assert request(on.port, "GET", "/admin/static/knowledge.js")[0] == 200
+        for path, payload in (("/admin/api/v1/knowledge/conversations", {}),
+                              ("/admin/api/v1/knowledge/runs", {"archive": "a" * 64, "index": 0}),
+                              ("/admin/api/v1/knowledge/settings", {"enabled": True})):
             assert on.post(path, payload, csrf=False)[0] == 403
             assert on.post(path, payload, origin=False)[0] == 403
-        code, listing = on.post("/api/v1/knowledge/conversations", {})
+        code, listing = on.post("/admin/api/v1/knowledge/conversations", {})
         assert code == 200 and listing["total"] == 1
-        assert on.post("/api/v1/knowledge/conversations", {"x": 1})[0] == 400
-        assert on.post("/api/v1/knowledge/runs", {"archive": "z", "index": 0})[0] == 400
-        assert on.post("/api/v1/knowledge/runs", {"archive": "a" * 64, "index": 0})[0] == 404
-        code, body = on.post("/api/v1/knowledge/settings", {"enabled": True})
+        assert on.post("/admin/api/v1/knowledge/conversations", {"x": 1})[0] == 400
+        assert on.post("/admin/api/v1/knowledge/runs", {"archive": "z", "index": 0})[0] == 400
+        assert on.post("/admin/api/v1/knowledge/runs", {"archive": "a" * 64, "index": 0})[0] == 404
+        code, body = on.post("/admin/api/v1/knowledge/settings", {"enabled": True})
         assert code == 200 and body["enabled"] is True
         item = listing["conversations"][0]
-        code, body = on.post("/api/v1/knowledge/runs",
+        code, body = on.post("/admin/api/v1/knowledge/runs",
                              {"archive": item["archive"], "index": item["index"]})
         assert code == 202 and body["outcome"] == "accepted"
         env.wait()
-        assert json.loads(request(on.port, "GET", "/api/v1/knowledge")[1])["recent_runs"][0][
+        assert json.loads(request(on.port, "GET", "/admin/api/v1/knowledge")[1])["recent_runs"][0][
             "status"] == "proposed"
     finally:
         on.close()
@@ -570,12 +570,12 @@ def test_the_models_route_is_guarded_and_returns_ids(env):
     env.service.models_fetch = lambda url, key, timeout: ["m-a"]
     on = Api(env.service)
     try:
-        assert on.post("/api/v1/knowledge/models", {}, csrf=False)[0] == 403
-        assert on.post("/api/v1/knowledge/models", {}, origin=False)[0] == 403
-        assert on.post("/api/v1/knowledge/models", {"x": 1})[0] == 400
-        code, body = on.post("/api/v1/knowledge/models", {})
+        assert on.post("/admin/api/v1/knowledge/models", {}, csrf=False)[0] == 403
+        assert on.post("/admin/api/v1/knowledge/models", {}, origin=False)[0] == 403
+        assert on.post("/admin/api/v1/knowledge/models", {"x": 1})[0] == 400
+        code, body = on.post("/admin/api/v1/knowledge/models", {})
         assert code == 200 and body["models"] == ["m-a"]
         env.service.models_fetch = lambda url, key, timeout: (_ for _ in ()).throw(OSError("x"))
-        assert on.post("/api/v1/knowledge/models", {})[0] == 502
+        assert on.post("/admin/api/v1/knowledge/models", {})[0] == 502
     finally:
         on.close()

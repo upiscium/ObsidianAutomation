@@ -38,6 +38,17 @@ _JSON = "application/json; charset=utf-8"
 # JSON body path: bounded idle time per read and a total deadline.
 _UPLOAD_IDLE_SECONDS = 30.0
 _UPLOAD_TOTAL_SECONDS = 3600.0
+# Page, assets and API share one prefix, so a proxy in front can guard ``/admin``
+# alone. The handlers below match the path WITHOUT the prefix (see ``_strip_prefix``).
+_PREFIX = "/admin"
+# Old bookmark and the form without a slash. Temporary (302): a cached permanent
+# redirect would outlive a rollback to a version that serves the page at ``/``.
+_REDIRECTS = ("/", _PREFIX)
+# Also answered outside the prefix: read-only, counts and times only, for monitoring.
+_MONITORING = "/api/v1/health"
+# The WebDAV account page is another process; its link shows only when the proxy serves
+# both under one name (``--webdav-admin-link``).
+_WEBDAV_LINK = b'<a id="webdav-admin-link" href="/admin/webdav/"'
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/three-services.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -164,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         # No request path, query, URL or credential in HTTP logs.
         return
 
-    def _send(self, code: int, data: object, mime=_JSON):
+    def _send(self, code: int, data: object, mime=_JSON, extra=()):
         if isinstance(data, bytes):
             body = data
         elif isinstance(data, str):
@@ -182,30 +193,44 @@ class Handler(BaseHTTPRequestHandler):
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
+            *extra,
         ):
             self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _host_ok(self):
+    def _own_origin(self):
+        """The one Origin this request may carry; None for an unknown Host.
+
+        The bound address is plain HTTP. A name given with ``--allowed-host`` is
+        served by a TLS proxy that passes Host and Origin unchanged, so the
+        Origin check stays real (a proxy that rewrites Origin would void it).
+        """
         address, port = self.server.server_address[:2]
         hosts = {f"{address}:{port}"}
         if address == "127.0.0.1":
             hosts.add(f"localhost:{port}")
         received = self.headers.get_all("Host", [])
+        if len(received) != 1:
+            return None
+        if received[0] in hosts:
+            return "http://" + received[0]
+        if received[0] in self.server.allowed_hosts:
+            return "https://" + received[0]
+        return None
+
+    def _host_ok(self):
+        own = self._own_origin()
         origin = self.headers.get_all("Origin", [])
-        return (len(received) == 1 and received[0] in hosts
-                and len(origin) <= 1
-                and (not origin or origin[0] == "http://" + received[0])
+        return (own is not None and len(origin) <= 1
+                and (not origin or origin[0] == own)
                 and not self.headers.get_all("X-Obsidian-Private-Ingress", []))
 
     def _write_origin_ok(self):
-        hosts = self.headers.get_all("Host", [])
         origins = self.headers.get_all("Origin", [])
         fetch_site = self.headers.get_all("Sec-Fetch-Site", [])
-        return (self._host_ok() and len(hosts) == 1 and len(origins) == 1
-                and origins[0] == "http://" + hosts[0]
+        return (self._host_ok() and len(origins) == 1
                 and len(fetch_site) <= 1 and
                 (not fetch_site or fetch_site[0] in ("same-origin", "none")))
 
@@ -251,6 +276,18 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeError, ValueError):
             raise Refused("invalid_json", 400) from None
 
+    def _strip_prefix(self):
+        """Drop ``/admin`` from the path; False when the request is outside it.
+
+        A normalized //alias is outside too: it must never bypass the fixed
+        asset or API map, nor a proxy rule on the prefix.
+        """
+        if (self.requestline.split(" ")[1] != self.path
+                or not self.path.startswith(_PREFIX + "/")):
+            return False
+        self.path = self.path[len(_PREFIX):]
+        return True
+
     def _job(self, name):
         return getattr(self.server, {
             "snapshot": "snapshot_job",
@@ -262,16 +299,23 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self._send(403, {"error": "host_rejected"})
             return
-        # A normalized //alias must never bypass the fixed asset or API map.
-        if self.requestline.split(" ")[1] != self.path:
+        target = self.requestline.split(" ")[1]
+        if target in _REDIRECTS:
+            self._send(302, b"", "text/plain; charset=utf-8",
+                       (("Location", _PREFIX + "/"),))
+            return
+        if target != _MONITORING and not self._strip_prefix():
             self._send(404, {"error": "not_found"})
             return
         try:
             if self.path in _ASSETS:
                 filename, mime = _ASSETS[self.path]
-                self._send(200, files("obsidian_automation").joinpath(
+                body = files("obsidian_automation").joinpath(
                     "three_services", filename
-                ).read_bytes(), mime)
+                ).read_bytes()
+                if self.path == "/" and self.server.webdav_admin_link:
+                    body = body.replace(_WEBDAV_LINK + b" hidden", _WEBDAV_LINK)
+                self._send(200, body, mime)
                 return
             if self.path == "/api/v1/session":
                 self._send(200, {"csrf": self.server.csrf.issue()})
@@ -377,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/v1/knowledge/settings",
             "/api/v1/project-status/runs", "/api/v1/project-status/settings",
         }
-        if self.path not in allowed:
+        if not self._strip_prefix() or self.path not in allowed:
             self._send(405, {"error": "method_not_allowed"})
             return
         if not self._write_origin_ok():
@@ -722,7 +766,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(*, port=8370, bind_address="127.0.0.1",
-                snapshot_setup=None, minimal_mode=True):
+                snapshot_setup=None, minimal_mode=True, allowed_hosts=(),
+                webdav_admin_link=False):
     if minimal_mode is not True:
         raise ValueError("only_three_services_supported")
     if type(port) is not int or not 0 <= port <= 65535:
@@ -737,6 +782,8 @@ def make_server(*, port=8370, bind_address="127.0.0.1",
         raise ValueError("private_bind_required")
     server = ThreeServicesServer((bind_address, port), Handler)
     server.csrf = CsrfTokens()
+    server.allowed_hosts = frozenset(allowed_hosts)
+    server.webdav_admin_link = webdav_admin_link
     server.snapshot_setup = snapshot_setup
     server.snapshot_job = None
     server.daily_job = None

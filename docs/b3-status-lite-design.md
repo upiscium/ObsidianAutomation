@@ -52,7 +52,7 @@ unattended writer must not be able to loop or race the owner:
   (`watcher.sqlite3` GitHub baselines, `changes.sqlite3` the change journal). GitHub is read
   with Daily's token (`DIR/github-daily/github.token`).
 * **Step 3 (`project_status_service.py`, `three_services/project-status.js`).**
-  `--project-status-ui` adds the panel and the API (`GET /api/v1/project-status`,
+  `--project-status-ui` adds the panel and the API (`GET /admin/api/v1/project-status`,
   `POST .../runs {"apply": bool}`, `POST .../settings {"enabled": bool}`), with
   `--project-status-interval-seconds` (default 21600, minimum 3600) and
   `--project-status-max-changes` (default 10). The schedule is off until switched on in the

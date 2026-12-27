@@ -98,20 +98,20 @@ def test_the_health_route_lists_only_enabled_services_and_is_read_only(tmp_path)
     server.snapshot_job = job
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        code, body = request(server.server_port, "GET", "/api/v1/health")
+        code, body = request(server.server_port, "GET", "/admin/api/v1/health")
         data = json.loads(body)
         assert code == 200 and [s["service"] for s in data["services"]] == ["snapshot"]
         assert data["alert"] is False
         for _ in range(3):
             job.submit(uuid.uuid4().hex)
             job._worker.join(5)
-        data = json.loads(request(server.server_port, "GET", "/api/v1/health")[1])
+        data = json.loads(request(server.server_port, "GET", "/admin/api/v1/health")[1])
         assert data["alert"] is True and data["services"][0]["consecutive_failures"] == 3
         assert set(data["services"][0]) == {"service", "consecutive_failures", "failing_since",
                                             "last_success", "threshold", "alert"}
-        assert request(server.server_port, "POST", "/api/v1/health", payload={})[0] == 405
-        assert request(server.server_port, "GET", "/static/health.js")[0] == 200
-        assert b"/static/health.js" in request(server.server_port, "GET", "/")[1]
+        assert request(server.server_port, "POST", "/admin/api/v1/health", payload={})[0] == 405
+        assert request(server.server_port, "GET", "/admin/static/health.js")[0] == 200
+        assert b"/admin/static/health.js" in request(server.server_port, "GET", "/admin/")[1]
     finally:
         server.shutdown()
         server.server_close()

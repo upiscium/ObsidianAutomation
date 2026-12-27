@@ -30,7 +30,9 @@ obsidian-snapshot-app \
 
 Binding to a trusted RFC1918 LAN address is supported. The app intentionally
 does **not** implement a Web login: network access must be restricted to a
-trusted LAN and authenticated VPN. The default without `--daily-publish`
+trusted LAN and authenticated VPN. The page is at `/admin/`. To serve it on the
+Vault's own name, read "Under the Vault's own name" in
+[the deployment document](docs/three-services.md) first. The default without `--daily-publish`
 is Daily Preview only, **not** Vault publication.
 
 Each service has explicit configuration and schedule status, a one-use-CSRF

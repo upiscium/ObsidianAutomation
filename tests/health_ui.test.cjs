@@ -47,7 +47,7 @@ test("the banner is the first element of the page and stays hidden while everyth
   assert.equal(main.children[0], banner);
   assert.equal(banner.hidden, true);
   assert.equal(banner.attributes.role, "alert");
-  assert.deepEqual(calls.fetch, ["/api/v1/health"]);
+  assert.deepEqual(calls.fetch, ["/admin/api/v1/health"]);
   assert.deepEqual(calls.intervals, [60000]);
 });
 

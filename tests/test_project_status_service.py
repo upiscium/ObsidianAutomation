@@ -156,7 +156,7 @@ class Api:
     def post(self, path, payload, *, csrf=True, origin=True):
         token = None
         if csrf:
-            token = json.loads(request(self.port, "GET", "/api/v1/session")[1])["csrf"]
+            token = json.loads(request(self.port, "GET", "/admin/api/v1/session")[1])["csrf"]
         code, body = request(self.port, "POST", path, payload=payload, csrf=token,
                              origin=ORIGIN.format(port=self.port) if origin else None)
         return code, json.loads(body)
@@ -165,28 +165,28 @@ class Api:
 def test_routes_are_off_without_the_service_and_guarded_with_it(env):
     off = Api(None)
     try:
-        assert request(off.port, "GET", "/api/v1/project-status")[0] == 503
-        assert off.post("/api/v1/project-status/settings", {"enabled": True})[0] == 503
-        code, page = request(off.port, "GET", "/")
-        assert code == 200 and b"/static/project-status.js" in page
+        assert request(off.port, "GET", "/admin/api/v1/project-status")[0] == 503
+        assert off.post("/admin/api/v1/project-status/settings", {"enabled": True})[0] == 503
+        code, page = request(off.port, "GET", "/admin/")
+        assert code == 200 and b"/admin/static/project-status.js" in page
     finally:
         off.close()
     on = Api(env.service)
     try:
-        code, body = request(on.port, "GET", "/api/v1/project-status")
+        code, body = request(on.port, "GET", "/admin/api/v1/project-status")
         assert code == 200 and json.loads(body)["enabled"] is True
-        assert request(on.port, "GET", "/static/project-status.js")[0] == 200
-        for path, payload in (("/api/v1/project-status/runs", {"apply": False}),
-                              ("/api/v1/project-status/settings", {"enabled": True})):
+        assert request(on.port, "GET", "/admin/static/project-status.js")[0] == 200
+        for path, payload in (("/admin/api/v1/project-status/runs", {"apply": False}),
+                              ("/admin/api/v1/project-status/settings", {"enabled": True})):
             assert on.post(path, payload, csrf=False)[0] == 403
             assert on.post(path, payload, origin=False)[0] == 403
-        assert on.post("/api/v1/project-status/runs", {"apply": "x"})[0] == 400
-        code, body = on.post("/api/v1/project-status/settings", {"enabled": True})
+        assert on.post("/admin/api/v1/project-status/runs", {"apply": "x"})[0] == 400
+        code, body = on.post("/admin/api/v1/project-status/settings", {"enabled": True})
         assert code == 200 and body["enabled"] is True
-        code, body = on.post("/api/v1/project-status/runs", {"apply": False})
+        code, body = on.post("/admin/api/v1/project-status/runs", {"apply": False})
         assert code == 202 and body["outcome"] == "accepted"
         env.wait()
-        health = json.loads(request(on.port, "GET", "/api/v1/health")[1])
+        health = json.loads(request(on.port, "GET", "/admin/api/v1/health")[1])
         assert any(s["service"] == "project_status" for s in health["services"])
     finally:
         on.close()

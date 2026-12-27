@@ -21,16 +21,16 @@ async function mount(jobs, configuration = {}, options = {}) {
   }
   const defaultFetch = async (path) => {
     const key = String(path);
-    if (key === "/api/v1/vault-root")
+    if (key === "/admin/api/v1/vault-root")
       return {ok:true, async json(){return {
         version:1,active_label:"Vault",enrolled:true,provider:"verified",
         can_rollback:false};}};
-    if (key === "/api/v1/vault-bindings")
+    if (key === "/admin/api/v1/vault-bindings")
       return {ok:true, async json(){return {
         version:1,state:"default",
         roles:{daily:"00-DailyNote",project:"10-Project",system:"98-System"},
         can_reset:false,can_rollback:false};}};
-    if (key === "/api/v1/core-promotion/configuration") {
+    if (key === "/admin/api/v1/core-promotion/configuration") {
       return {
         ok: true,
         async json() {
@@ -100,9 +100,9 @@ function core(sourceMatches) {
 }
 function jobs(s, d, c) {
   return {
-    "/api/v1/snapshot": snapshot(s),
-    "/api/v1/daily": daily(d),
-    "/api/v1/core-promotion": core(c)
+    "/admin/api/v1/snapshot": snapshot(s),
+    "/admin/api/v1/daily": daily(d),
+    "/admin/api/v1/core-promotion": core(c)
   };
 }
 
@@ -126,7 +126,7 @@ test("success is shown only when current connection and generation verify", asyn
 
 test("Daily success on Vault A stays historical after Vault B is reconfigured", async () => {
   const values = jobs(true, true, true);
-  values["/api/v1/daily"] = daily(true, false);
+  values["/admin/api/v1/daily"] = daily(true, false);
   const el = await mount(values);
   assert.equal(el("daily-configured").textContent, "設定済み");
   assert.equal(el("daily-status").dataset.kind, "unknown");
@@ -141,27 +141,27 @@ test("slow pre-mutation refresh cannot overwrite the post-save result", async ()
   const reply = (value) => ({ok: true, async json() {return value;}});
 
   const fetch = async (path, options) => {
-    if (path === "/api/v1/snapshot") {
+    if (path === "/admin/api/v1/snapshot") {
       if (holdOne) {
         holdOne=false;
         return await new Promise(resolve => {resolveOld = resolve;});
       }
       return reply(snapshot(!mutated));
     }
-    if (path === "/api/v1/session") return reply({csrf: "synthetic"});
-    if (path === "/api/v1/snapshot/schedule-preview")
+    if (path === "/admin/api/v1/session") return reply({csrf: "synthetic"});
+    if (path === "/admin/api/v1/snapshot/schedule-preview")
       return reply({version:1,mode:"anchored",timezone:"Asia/Tokyo",
                     anchor_local_time:"12:00",interval_seconds:3600,
                     next_slots:[1000,4600,8200]});
-    if (path === "/api/v1/snapshot/settings") {
+    if (path === "/admin/api/v1/snapshot/settings") {
       mutated=true;
       return reply({enabled:true,interval_seconds:3600});
     }
-    if (path === "/api/v1/core-promotion/configuration")
+    if (path === "/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64), checkpoint_initialized:true});
-    if (path === "/api/v1/vault-root")
+    if (path === "/admin/api/v1/vault-root")
       return reply({active_label:"Vault",enrolled:true,provider:"verified",can_rollback:false});
-    if (path === "/api/v1/vault-bindings")
+    if (path === "/admin/api/v1/vault-bindings")
       return reply({state:"default",roles:{daily:"00-DailyNote",project:"10-Project",
                    system:"98-System"},can_reset:false,can_rollback:false});
     return reply(values[path]);
@@ -211,18 +211,18 @@ test("each connection value has its own checkmark and one-field Save", async () 
   let submitted=null;
   const reply=value=>({ok:true,async json(){return value;}});
   const fake=async(path,options)=>{
-    if(path==="/api/v1/session")return reply({csrf:"fixture"});
-    if(path==="/api/v1/core-promotion/configuration")
+    if(path==="/admin/api/v1/session")return reply({csrf:"fixture"});
+    if(path==="/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64),checkpoint_initialized:true});
-    if(path==="/api/v1/vault-root")
+    if(path==="/admin/api/v1/vault-root")
       return reply({active_label:"Vault",enrolled:true,provider:"verified",can_rollback:false});
-    if(path==="/api/v1/vault-bindings")
+    if(path==="/admin/api/v1/vault-bindings")
       return reply({state:"default",roles:{daily:"00-DailyNote",project:"10-Project",
                    system:"98-System"},can_reset:false,can_rollback:false});
-    if(path==="/api/v1/nextcloud/connections")return reply(state.nextcloud);
-    if(path==="/api/v1/snapshot/connections")return reply(state.gitea);
-    if(path==="/api/v1/daily/connections")return reply(state.github);
-    if(path==="/api/v1/nextcloud/connections/field"){
+    if(path==="/admin/api/v1/nextcloud/connections")return reply(state.nextcloud);
+    if(path==="/admin/api/v1/snapshot/connections")return reply(state.gitea);
+    if(path==="/admin/api/v1/daily/connections")return reply(state.github);
+    if(path==="/admin/api/v1/nextcloud/connections/field"){
       submitted=JSON.parse(options.body);
       state.nextcloud.fields[submitted.field]="verified";
       return reply({field_result:"verified",fields:state.nextcloud.fields});
@@ -260,17 +260,17 @@ test("folder role Preview/Save changes only selected role", async () => {
   let previewPayload=null,savePayload=null;
   const reply=v=>({ok:true,async json(){return v;}});
   const fetch=async(path,options)=>{
-    if(path==="/api/v1/session")return reply({csrf:"fixture"});
-    if(path==="/api/v1/core-promotion/configuration")
+    if(path==="/admin/api/v1/session")return reply({csrf:"fixture"});
+    if(path==="/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64),checkpoint_initialized:true});
-    if(path==="/api/v1/vault-root")
+    if(path==="/admin/api/v1/vault-root")
       return reply({active_label:"Vault",enrolled:true,provider:"verified",can_rollback:false});
-    if(path==="/api/v1/vault-bindings")return reply(status);
-    if(path==="/api/v1/vault-bindings/previews"){
+    if(path==="/admin/api/v1/vault-bindings")return reply(status);
+    if(path==="/admin/api/v1/vault-bindings/previews"){
       previewPayload=JSON.parse(options.body);
       return reply({status:"candidate_valid",handle:"fixture-handle"});
     }
-    if(path==="/api/v1/vault-bindings/saves"){
+    if(path==="/admin/api/v1/vault-bindings/saves"){
       savePayload=JSON.parse(options.body);
       status.roles.daily="01-Daily";
       return reply({status:"saved",reason:"requires_job_reenable"});
@@ -301,7 +301,7 @@ test("folder role Preview/Save changes only selected role", async () => {
 
 test("a quarantined Core checkpoint and invalid System path show no green check", async () => {
   const values=jobs(true,true,true);
-  const baseline=values["/api/v1/core-promotion"];
+  const baseline=values["/admin/api/v1/core-promotion"];
   baseline.settings.configured=false;
   const el=await mount(values,{
     checkpoint_initialized:true,configured:false,
@@ -309,12 +309,12 @@ test("a quarantined Core checkpoint and invalid System path show no green check"
   },{
     fetch: async path=>{
       const reply=v=>({ok:true,async json(){return v;}});
-      if(path==="/api/v1/core-promotion/configuration")
+      if(path==="/admin/api/v1/core-promotion/configuration")
         return reply({policy_sha256:"a".repeat(64),checkpoint_initialized:true,
           configured:false,requires_reauthorization:true,target_binding_valid:false});
-      if(path==="/api/v1/vault-root")
+      if(path==="/admin/api/v1/vault-root")
         return reply({active_label:"Vault",enrolled:true,provider:"verified",can_rollback:false});
-      if(path==="/api/v1/vault-bindings")
+      if(path==="/admin/api/v1/vault-bindings")
         return reply({state:"ok",roles:{daily:"00-DailyNote",
           project:"10-Project",system:"99-System"},
           system_fixed_under_promotion:false,can_reset:true,can_rollback:false});
@@ -332,13 +332,13 @@ test("saving without phase-preview never changes configured job", async () => {
   let mutated=false;
   const reply = (value) => ({ok:true, async json() {return value;}});
   const fetch = async path => {
-    if(path==="/api/v1/snapshot/settings")mutated=true;
-    if(path==="/api/v1/vault-root")
+    if(path==="/admin/api/v1/snapshot/settings")mutated=true;
+    if(path==="/admin/api/v1/vault-root")
       return reply({active_label:"Vault",enrolled:true,provider:"verified",can_rollback:false});
-    if(path==="/api/v1/vault-bindings")
+    if(path==="/admin/api/v1/vault-bindings")
       return reply({state:"default",roles:{daily:"00-DailyNote",project:"10-Project",
                     system:"98-System"},can_reset:false,can_rollback:false});
-    if(path==="/api/v1/core-promotion/configuration")
+    if(path==="/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64), checkpoint_initialized:true});
     return reply(values[path]);
   };
@@ -353,7 +353,7 @@ test("saving without phase-preview never changes configured job", async () => {
 
 test("schedule values individually mark saved versus changed while Save stays atomic", async () => {
   const values=jobs(true,true,true);
-  const s=values["/api/v1/snapshot"].settings;
+  const s=values["/admin/api/v1/snapshot"].settings;
   s.schedule={mode:"anchored",timezone:"Asia/Tokyo",
               anchor_local_time:"12:00",revision:3};
   const el=await mount(values);
@@ -378,7 +378,7 @@ test("public connection values are visible, while saved secrets use an eight-cir
   // without including password-shaped literals in the repository.
   const forbiddenValue=Array.from({length:5},(_,i)=>String(i)).join("_");
   const responses={
-    "/api/v1/nextcloud/connections":{
+    "/admin/api/v1/nextcloud/connections":{
       fields:{webdav_url:"verified",vault_folder:"verified",nextcloud_user:"verified",
               nextcloud_password:"verified"},
       values:{webdav_url:"https://cloud.invalid/remote.php/dav/files/user/",
@@ -386,22 +386,22 @@ test("public connection values are visible, while saved secrets use an eight-cir
               // Even a faulty provider response must not fill a secret input.
               nextcloud_password:forbiddenValue}
     },
-    "/api/v1/snapshot/connections":{
+    "/admin/api/v1/snapshot/connections":{
       fields:{git_url:"verified",git_user:"verified",git_token:"verified",branch:"verified"},
       values:{git_url:"https://git.invalid/team/Vault.git",git_user:"gitbot",branch:"main",
               git_token:forbiddenValue}
     },
-    "/api/v1/daily/connections":{
+    "/admin/api/v1/daily/connections":{
       fields:{github_token:"verified"},values:{github_token:forbiddenValue}
     }
   };
   const reply=v=>({ok:true,async json(){return v;}});
   const fetch=async path=>{
-    if(path==="/api/v1/core-promotion/configuration")
+    if(path==="/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64),checkpoint_initialized:true});
-    if(path==="/api/v1/vault-root")
+    if(path==="/admin/api/v1/vault-root")
       return reply({active_label:"ActualVault",enrolled:true,provider:"verified",can_rollback:false});
-    if(path==="/api/v1/vault-bindings")
+    if(path==="/admin/api/v1/vault-bindings")
       return reply({state:"default",roles:{daily:"00-DailyNote",project:"10-Project",
                     system:"98-System"},can_reset:false,can_rollback:false});
     return reply(responses[path]??models[path]);
@@ -442,22 +442,22 @@ test("missing credentials have no mask, staged credentials have a fixed mask but
   let sent=false;
   const reply=v=>({ok:true,async json(){return v;}});
   const fetch=async path=>{
-    if(path==="/api/v1/session")return reply({csrf:"fixture"});
-    if(path==="/api/v1/core-promotion/configuration")
+    if(path==="/admin/api/v1/session")return reply({csrf:"fixture"});
+    if(path==="/admin/api/v1/core-promotion/configuration")
       return reply({policy_sha256:"a".repeat(64),checkpoint_initialized:true});
-    if(path==="/api/v1/vault-root")return reply({active_label:"",enrolled:false,provider:"verified"});
-    if(path==="/api/v1/vault-bindings")
+    if(path==="/admin/api/v1/vault-root")return reply({active_label:"",enrolled:false,provider:"verified"});
+    if(path==="/admin/api/v1/vault-bindings")
       return reply({state:"default",roles:{daily:"00-DailyNote",project:"10-Project",
                     system:"98-System"},can_reset:false,can_rollback:false});
-    if(path==="/api/v1/nextcloud/connections")return reply({
+    if(path==="/admin/api/v1/nextcloud/connections")return reply({
       fields:{webdav_url:"saved",vault_folder:"saved",nextcloud_user:"saved",nextcloud_password:"saved"},
       values:{webdav_url:"https://fixture.invalid/remote.php/dav/files/user/",
               vault_folder:"StagedVault",nextcloud_user:"staged-owner"}
     });
-    if(path==="/api/v1/snapshot/connections")return reply({
+    if(path==="/admin/api/v1/snapshot/connections")return reply({
       fields:{git_url:"missing",git_user:"missing",git_token:"missing",branch:"missing"},values:{}
     });
-    if(path==="/api/v1/daily/connections")return reply({
+    if(path==="/admin/api/v1/daily/connections")return reply({
       fields:{github_token:"missing"},values:{}
     });
     if(path.endsWith("/field"))sent=true;
@@ -500,7 +500,7 @@ test("UI copy matches operator request without extra footer or schedule success 
   assert.equal(code.includes("JSTの壁時計で固定発火"),false);
   assert.equal(html.match(/ class="service"/g)?.length,3);
   const models=jobs(true,true,true);
-  models["/api/v1/snapshot"].settings.schedule={
+  models["/admin/api/v1/snapshot"].settings.schedule={
     mode:"anchored",timezone:"Asia/Tokyo",anchor_local_time:"12:00",revision:3
   };
   const el=await mount(models);
@@ -515,16 +515,16 @@ test("generic HTTPS root registration does not advertise Nextcloud picker or ino
   const vals=jobs(true,true,true);
   const reply=v=>({ok:true,async json(){return v;}});
   const fetch=async path=>{
-    if(path==="/api/v1/vault-root")return reply({
+    if(path==="/admin/api/v1/vault-root")return reply({
       active_label:"Vault",enrolled:true,provider:"generic_https_path",
       activation:"not_available",can_rollback:false
     });
-    if(path==="/api/v1/vault-bindings")return reply({
+    if(path==="/admin/api/v1/vault-bindings")return reply({
       state:"default",roles:{daily:"00-DailyNote",
         project:"10-Project",system:"98-System"},can_reset:false,
       can_rollback:false,system_fixed_under_promotion:true
     });
-    if(path==="/api/v1/core-promotion/configuration")return reply({
+    if(path==="/admin/api/v1/core-promotion/configuration")return reply({
       policy_sha256:"a".repeat(64),checkpoint_initialized:true
     });
     return reply(vals[path]);

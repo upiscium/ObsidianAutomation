@@ -1,7 +1,9 @@
 """No live credentials, provider calls or Vault data in this server test."""
 import http.client
 import json
+import re
 import threading
+from contextlib import contextmanager
 
 from obsidian_automation.three_services_server import make_server
 
@@ -62,41 +64,131 @@ def test_only_three_services_exposed_and_origin_csrf_required():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            code, body = request(port, "GET", "/")
+            code, body = request(port, "GET", "/admin/")
             assert code == 200
             assert body.count(b' class="service"') == 3
             assert b"Vault Formatter" not in body
             assert b"ChatGPT" not in body
             assert b"AI Knowledge" not in body
-            for path in ("/api/v1/formatter", "/api/v1/b3/observer",
-                         "/api/v1/workflows", "/api/v1/status",
-                         "/api/v1/operation-capabilities",
+            for path in ("/admin/api/v1/formatter", "/admin/api/v1/b3/observer",
+                         "/admin/api/v1/workflows", "/admin/api/v1/status",
+                         "/admin/api/v1/operation-capabilities",
                          "/workflow-control"):
                 assert request(port, "GET", path)[0] == 404
-            for path in ("/api/v1/snapshot", "/api/v1/daily", "/api/v1/core-promotion"):
+            for path in ("/admin/api/v1/snapshot", "/admin/api/v1/daily", "/admin/api/v1/core-promotion"):
                 assert request(port, "GET", path)[0] == 200
             host = "http://127.0.0.1:" + str(port)
             change = {"enabled": True, "interval_seconds": 3600,
                       "source_name": "nextcloud", "destination_name": "gitea"}
-            assert request(port, "POST", "/api/v1/snapshot/settings",
+            assert request(port, "POST", "/admin/api/v1/snapshot/settings",
                            payload=change, origin=host)[0] == 403
-            session = json.loads(request(port, "GET", "/api/v1/session")[1])
-            assert request(port, "POST", "/api/v1/snapshot/settings",
+            session = json.loads(request(port, "GET", "/admin/api/v1/session")[1])
+            assert request(port, "POST", "/admin/api/v1/snapshot/settings",
                            payload=change, csrf=session["csrf"],
                            origin="http://evil.test")[0] == 403
             # Wrong Origin did not consume token; correct request does.
-            code, body = request(port, "POST", "/api/v1/snapshot/settings",
+            code, body = request(port, "POST", "/admin/api/v1/snapshot/settings",
                                  payload=change, csrf=session["csrf"], origin=host)
             assert code == 200
             assert json.loads(body)["enabled"] is True
-            assert request(port, "POST", "/api/v1/snapshot/settings",
+            assert request(port, "POST", "/admin/api/v1/snapshot/settings",
                            payload=change, csrf=session["csrf"], origin=host)[0] == 403
-            assert request(port, "HEAD", "/api/v1/status")[0] == 405
-            assert request(port, "POST", "/api/v1/formatter/settings",
+            assert request(port, "HEAD", "/admin/api/v1/status")[0] == 405
+            assert request(port, "POST", "/admin/api/v1/formatter/settings",
                            payload=change, origin=host)[0] == 405
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def raw(port, method, path, headers=(), body=b""):
+    """A request with exact headers; returns status, headers and body."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    conn.putrequest(method, path, skip_host=True)
+    for name, value in (("Content-Length", str(len(body))), *headers):
+        conn.putheader(name, value)
+    conn.endheaders(body)
+    response = conn.getresponse()
+    result = response.status, dict(response.getheaders()), response.read()
+    conn.close()
+    return result
+
+
+@contextmanager
+def running(**options):
+    with make_server(port=0, bind_address="127.0.0.1", **options) as server:
+        server.snapshot_job = StubJob("vault_snapshot")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+def test_the_old_address_redirects_and_only_health_answers_outside_the_prefix():
+    with running() as port:
+        host = ("Host", f"127.0.0.1:{port}")
+        for path in ("/", "/admin"):
+            status, headers, body = raw(port, "GET", path, [host])
+            assert (status, headers["Location"], body) == (302, "/admin/", b"")
+            assert headers["Cache-Control"] == "no-store"  # must not outlive a rollback
+            assert raw(port, "GET", path, [("Host", "evil.example")])[0] == 403
+        old = raw(port, "GET", "/api/v1/health", [host])
+        assert old[0] == 200 and old[2] == raw(port, "GET", "/admin/api/v1/health", [host])[2]
+        for path in ("/api/v1/session", "/api/v1/snapshot", "/api/v1/daily/connections",
+                     "/static/three-services.js", "/static/health.js", "/administrator",
+                     "/admin/admin/", "/admin//", "//admin/", "/admin/webdav/",
+                     "/api/v1/health/", "//api/v1/health", "/?x=1"):
+            assert raw(port, "GET", path, [host])[0] == 404, path
+        for path in ("/", "/admin/", "/api/v1/health", "/api/v1/snapshot/runs",
+                     "//admin/api/v1/snapshot/runs"):
+            assert raw(port, "POST", path, [host])[0] == 405, path
+
+
+def test_every_address_in_the_page_and_scripts_is_under_the_prefix():
+    with running() as port:
+        page = request(port, "GET", "/admin/")[1].decode()
+        links = re.findall(r'(?:href|src)="(/[^"]+)"', page)
+        links.remove("/admin/webdav/")
+        assert len(links) == 6
+        for link in links:
+            code, body = request(port, "GET", link)
+            assert code == 200 and link.startswith("/admin/static/")
+            assert body.count(b'"/api/v1/') == 0
+
+
+def test_a_proxied_name_needs_its_own_https_origin():
+    name = "vault.example"
+    payload = json.dumps({"request_id": "a" * 32}).encode()
+
+    def run(port, host, origin):
+        token = json.loads(raw(port, "GET", "/admin/api/v1/session", [("Host", host)])[2])["csrf"]
+        return raw(port, "POST", "/admin/api/v1/snapshot/runs", [
+            ("Host", host), *([("Origin", origin)] if origin else []),
+            ("X-Obsidian-CSRF", token), ("Content-Type", "application/json")], payload)[0]
+
+    with running() as port:
+        assert raw(port, "GET", "/admin/", [("Host", name)])[0] == 403  # off by default
+    with running(allowed_hosts=[name]) as port:
+        assert run(port, name, f"https://{name}") == 202
+        for origin in (None, "null", f"http://{name}", "https://evil.example",
+                       f"http://127.0.0.1:{port}"):
+            assert run(port, name, origin) == 403, origin
+        # The bound address keeps its own rule and does not accept the proxied name's Origin.
+        assert run(port, f"127.0.0.1:{port}", f"http://127.0.0.1:{port}") == 202
+        assert run(port, f"127.0.0.1:{port}", f"https://{name}") == 403
+        assert raw(port, "GET", "/admin/", [("Host", "other.example")])[0] == 403
+
+
+def test_the_webdav_account_link_is_hidden_unless_enabled():
+    hidden = b'href="/admin/webdav/" hidden>'
+    with running() as port:
+        assert hidden in request(port, "GET", "/admin/")[1]
+    with running(webdav_admin_link=True) as port:
+        page = request(port, "GET", "/admin/")[1]
+        assert hidden not in page and b'href="/admin/webdav/">' in page
 
 
 def test_core_promotion_run_admission_is_not_false_success():
@@ -106,9 +198,9 @@ def test_core_promotion_run_admission_is_not_false_success():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            session = json.loads(request(port, "GET", "/api/v1/session")[1])
+            session = json.loads(request(port, "GET", "/admin/api/v1/session")[1])
             code, body = request(
-                port, "POST", "/api/v1/core-promotion/runs",
+                port, "POST", "/admin/api/v1/core-promotion/runs",
                 payload={"request_id": "a" * 32}, csrf=session["csrf"],
                 origin="http://127.0.0.1:" + str(port))
             assert code == 202
@@ -116,7 +208,7 @@ def test_core_promotion_run_admission_is_not_false_success():
             assert response["outcome"] == "accepted"
             assert "status" not in response
             run = json.loads(request(
-                port, "GET", "/api/v1/core-promotion/runs/" + response["run_id"])[1])
+                port, "GET", "/admin/api/v1/core-promotion/runs/" + response["run_id"])[1])
             assert run["status"] == "queued"
         finally:
             server.shutdown()
@@ -156,7 +248,7 @@ def test_incomplete_headers_release_all_handler_slots_after_absolute_deadline():
                     except OSError:
                         pass
             # The stalled requests have expired; a new client can enter.
-            code, data = request(port, "GET", "/api/v1/session")
+            code, data = request(port, "GET", "/admin/api/v1/session")
             assert code == 200
             assert isinstance(json.loads(data)["csrf"], str)
         finally:

@@ -131,6 +131,16 @@ def main() -> int:
                         help="Explicit RFC1918/LAN IPv4 for a trusted private dashboard; "
                              "default is loopback")
     parser.add_argument(
+        "--allowed-host", action="append", default=[], metavar="NAME",
+        help="Host name served by a TLS proxy in front (repeatable). The proxy must pass Host "
+             "and Origin unchanged; the bound address keeps working without it",
+    )
+    parser.add_argument(
+        "--webdav-admin-link", action="store_true",
+        help="Show a link to /admin/webdav/ (the WebDAV account page, which the proxy must serve "
+             "under the same name); off by default",
+    )
+    parser.add_argument(
         "--daily-publish", action="store_true",
         help="Explicitly opt into B4 canonical Daily Note delivery after verified Preview; "
              "normal/default service starts remain Preview-only",
@@ -251,7 +261,8 @@ def main() -> int:
     )
     with make_server(
         port=args.port, bind_address=args.bind, snapshot_setup=store,
-        minimal_mode=True,
+        minimal_mode=True, allowed_hosts=args.allowed_host,
+        webdav_admin_link=args.webdav_admin_link,
     ) as server, _job_context(
         state, runner, configured=c is not None,
         connection_generation=store.generation(),

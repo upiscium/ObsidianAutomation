@@ -141,19 +141,19 @@ def test_fixed_preview_http_cannot_mutate_job_and_enforces_csrf():
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
-            url="/api/v1/snapshot/schedule-preview"
+            url="/admin/api/v1/snapshot/schedule-preview"
             body={"timezone":"Asia/Tokyo","anchor_local_time":"12:00",
                   "interval_seconds":3600}
             host=f"http://127.0.0.1:{port}"
             assert request(port,"POST",url,payload=body,origin=host)[0]==403
-            token=json.loads(request(port,"GET","/api/v1/session")[1])["csrf"]
+            token=json.loads(request(port,"GET","/admin/api/v1/session")[1])["csrf"]
             code,raw=request(port,"POST",url,payload=body,origin=host,csrf=token)
             assert code==200 and len(json.loads(raw)["next_slots"])==3
             assert server.snapshot_job.settings_value["enabled"] is False
-            token=json.loads(request(port,"GET","/api/v1/session")[1])["csrf"]
+            token=json.loads(request(port,"GET","/admin/api/v1/session")[1])["csrf"]
             bad={**body,"timezone":"UTC"}
             assert request(port,"POST",url,payload=bad,origin=host,csrf=token)[0]==400
-            assert request(port,"POST","/api/v1/b3/schedule-preview",
+            assert request(port,"POST","/admin/api/v1/b3/schedule-preview",
                            payload=body,origin=host)[0]==405
         finally:
             server.shutdown()
@@ -242,16 +242,16 @@ def test_versioned_http_settings_are_cas_and_old_format_cannot_revert_mode(tmp_p
             thread.start()
             try:
                 anchored=anchor_payload("snapshot",False,3600,0)
-                code,body=save(port,"/api/v1/snapshot/settings",anchored)
+                code,body=save(port,"/admin/api/v1/snapshot/settings",anchored)
                 assert code==200
                 assert json.loads(body)["schedule"]["revision"]==1
                 assert model.settings()["enabled"] is False
-                assert save(port,"/api/v1/snapshot/settings",anchored)[0]==409
-                assert save(port,"/api/v1/snapshot/settings",
+                assert save(port,"/admin/api/v1/snapshot/settings",anchored)[0]==409
+                assert save(port,"/admin/api/v1/snapshot/settings",
                             old_payload("snapshot",True,3600))[0]==409
                 assert model.settings()["enabled"] is False
                 good=anchor_payload("snapshot",False,3600,1)
-                assert save(port,"/api/v1/snapshot/settings",good)[0]==200
+                assert save(port,"/admin/api/v1/snapshot/settings",good)[0]==200
                 assert model.settings()["schedule"]["revision"]==1
             finally:
                 server.shutdown()

@@ -215,7 +215,7 @@ class ThreeServiceBindingsAdapter:
 def build_vault_bindings_ui(store: SetupStore, server, *,
                             proof: ProviderProof = CURRENT_PROVIDER_PROOF,
                             transport_factory=https_transport_factory):
-    """#584 P2-4: the service behind ``/api/v1/vault-bindings*``."""
+    """#584 P2-4: the service behind ``/admin/api/v1/vault-bindings*``."""
     from .vault_bindings_editor import VaultBindingsService
 
     from .three_services_vault_fence import MinimalVaultFence
@@ -235,7 +235,7 @@ def build_vault_root_ui(store: SetupStore, server, *,
                         proof: ProviderProof = CURRENT_PROVIDER_PROOF,
                         transport_factory=https_transport_factory,
                         ) -> VaultRootSelectionService:
-    """The service the Dashboard serves under ``/api/v1/vault-root*``."""
+    """The service the Dashboard serves under ``/admin/api/v1/vault-root*``."""
     from .three_services_vault_fence import MinimalVaultFence
 
     def fence():

@@ -179,9 +179,9 @@ start-up arguments, not panel fields.
 - **Panel "知識提案（ローカルLLM）".** Lists the conversations already imported
   through the chat-import panel (provider, message count, size, first day, state;
   never titles or text) and runs **one proposal at a time** (the local LLM handles
-  one request at a time). Routes: `GET /api/v1/knowledge`, `POST
-  /api/v1/knowledge/conversations` (load the list), `POST /api/v1/knowledge/runs`
-  (`{archive, index}`, manual), `POST /api/v1/knowledge/settings`
+  one request at a time). Routes: `GET /admin/api/v1/knowledge`, `POST
+  /admin/api/v1/knowledge/conversations` (load the list), `POST /admin/api/v1/knowledge/runs`
+  (`{archive, index}`, manual), `POST /admin/api/v1/knowledge/settings`
   (`{enabled}`, the schedule switch); exact Origin and one-use CSRF as elsewhere.
 - **Same engine as the CLI.** A run is `generate_and_publish` (create-only into
   `04-AI/Proposals/`, exact-byte readback, pinned-root guard) and shares the CLI's

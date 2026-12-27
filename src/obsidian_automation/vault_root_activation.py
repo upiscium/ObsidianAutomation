@@ -66,7 +66,7 @@ class JobFence(Protocol):
 
 
 class DashboardJobFence:
-    """Same lock order as ``POST /api/v1/nextcloud/connections``:
+    """Same lock order as ``POST /admin/api/v1/nextcloud/connections``:
     Formatter write gate -> Snapshot -> Daily -> Formatter -> B3 (last)."""
 
     def __init__(self, store: SetupStore, *, snapshot_job, daily_job=None,

@@ -147,25 +147,25 @@ def test_vault_settings_fixed_routes_preserve_csrf_and_three_service_panels():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            code, body = request(port, "GET", "/")
+            code, body = request(port, "GET", "/admin/")
             assert code == 200
             assert body.count(b' class="service"') == 3
             assert b'id="vault-settings"' in body
-            code, raw = request(port, "GET", "/api/v1/vault-bindings")
+            code, raw = request(port, "GET", "/admin/api/v1/vault-bindings")
             assert code == 200
             assert json.loads(raw)["roles"]["daily"] == "00-DailyNote"
-            assert request(port, "GET", "/api/v1/formatter")[0] == 404
+            assert request(port, "GET", "/admin/api/v1/formatter")[0] == 404
             payload = {"roles": {"daily": "01-Daily"}}
             host = f"http://127.0.0.1:{port}"
-            assert request(port, "POST", "/api/v1/vault-bindings/previews",
+            assert request(port, "POST", "/admin/api/v1/vault-bindings/previews",
                            payload=payload, origin=host)[0] == 403
-            token = json.loads(request(port,"GET","/api/v1/session")[1])["csrf"]
-            code, raw = request(port,"POST","/api/v1/vault-bindings/previews",
+            token = json.loads(request(port,"GET","/admin/api/v1/session")[1])["csrf"]
+            code, raw = request(port,"POST","/admin/api/v1/vault-bindings/previews",
                                 payload=payload, csrf=token, origin=host)
             assert code == 200 and json.loads(raw)["reason"] == "synthetic_only"
-            assert request(port,"POST","/api/v1/vault-bindings/previews",
+            assert request(port,"POST","/admin/api/v1/vault-bindings/previews",
                            payload=payload, csrf=token, origin=host)[0] == 403
-            assert request(port,"POST","/api/v1/vault-bindings/arbitrary",
+            assert request(port,"POST","/admin/api/v1/vault-bindings/arbitrary",
                            payload=payload, origin=host)[0] == 405
         finally:
             server.shutdown()

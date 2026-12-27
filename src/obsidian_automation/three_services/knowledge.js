@@ -49,7 +49,7 @@
     if (!response.ok) throw Error(body.error || "read_unavailable");
     return body;
   }
-  async function session() { return (await get("/api/v1/session")).csrf; }
+  async function session() { return (await get("/admin/api/v1/session")).csrf; }
   async function post(url, body) {
     const csrf = await session();
     const response = await fetch(url, {
@@ -169,7 +169,7 @@
   }
   async function refresh() {
     try {
-      renderStatus(await get("/api/v1/knowledge"));
+      renderStatus(await get("/admin/api/v1/knowledge"));
       if (busy && !timer) timer = setInterval(refresh, 3000);
       if (!busy && timer) { clearInterval(timer); timer = null; }
     } catch (e) { setMessage(describe(e.message)); }
@@ -207,7 +207,7 @@
         "既存のファイルは変更しません。よろしいですか。")) return;
     setMessage("提案を開始しています…");
     try {
-      await post("/api/v1/knowledge/runs", {archive: item.archive, index: item.index, part: item.part || 0});
+      await post("/admin/api/v1/knowledge/runs", {archive: item.archive, index: item.index, part: item.part || 0});
       setMessage("実行中です。完了まで数分かかることがあります。");
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
@@ -218,7 +218,7 @@
     loadButton.disabled = true;
     setMessage("会話の一覧を読み込んでいます…");
     try {
-      renderList(await post("/api/v1/knowledge/conversations", {}));
+      renderList(await post("/admin/api/v1/knowledge/conversations", {}));
       setMessage("");
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
@@ -234,7 +234,7 @@
   modelsButton.addEventListener("click", async () => {
     setMessage("モデルの一覧を取得しています…");
     try {
-      const data = await post("/api/v1/knowledge/models", {});
+      const data = await post("/admin/api/v1/knowledge/models", {});
       modelList.textContent = "";
       for (const id of data.models || []) modelList.appendChild(text("option", id, {value: id}));
       setMessage((data.models || []).length + " 件のモデルが見つかりました。Modelの欄から選べます。");
@@ -259,14 +259,14 @@
         Math.round(body.interval_seconds / 60) + " 分ごとに、未処理の会話を1件ずつ自動で選び、Vaultに提案を新規作成します（1日 " +
         body.max_per_day + " 件まで、未承認が " + body.max_pending + " 件以上なら停止）。")) return;
     try {
-      await post("/api/v1/knowledge/settings", body);
+      await post("/admin/api/v1/knowledge/settings", body);
       settingsForm.dirty = false;
       setMessage("設定を保存しました。");
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
   });
 
-  get("/api/v1/knowledge").then((status) => {
+  get("/admin/api/v1/knowledge").then((status) => {
     if (!status || status.version !== 1 || status.enabled !== true) return;
     panel.hidden = false;
     renderStatus(status);

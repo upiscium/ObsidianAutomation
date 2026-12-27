@@ -1,0 +1,17 @@
+# Vault WebDAV (Apache 2.4) when a proxy serves the management pages as /admin/ on the
+# same name (docs/three-services.md, "Under the Vault's own name"). Put it next to the
+# <Directory> block of the Vault. Undo: remove it and reload.
+LoadModule headers_module /usr/lib/apache2/modules/mod_headers.so
+
+# A script in an HTML or SVG file of the Vault must not act as the management pages:
+# "sandbox" (no allow-*) gives each response an opaque origin and runs no script.
+<Location "/">
+    Header always set Content-Security-Policy "sandbox"
+    Header always set X-Content-Type-Options "nosniff"
+</Location>
+
+# The proxy never sends /admin here. This also refuses a MOVE or COPY whose Destination is
+# /admin, which would create a folder that no WebDAV client can reach.
+<LocationMatch "^/admin(/|$)">
+    Require all denied
+</LocationMatch>

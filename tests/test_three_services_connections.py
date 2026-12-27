@@ -9,7 +9,7 @@ from test_three_services_server import request
 
 
 def save(port, path, data):
-    csrf = json.loads(request(port, "GET", "/api/v1/session")[1])["csrf"]
+    csrf = json.loads(request(port, "GET", "/admin/api/v1/session")[1])["csrf"]
     return request(port, "POST", path, payload=data, csrf=csrf,
                    origin="http://127.0.0.1:" + str(port))
 
@@ -37,17 +37,17 @@ def test_three_services_connections_can_rotate_nextcloud_with_gitea_preserved(tm
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                assert save(port, "/api/v1/nextcloud/connections", nextcloud)[0] == 200
+                assert save(port, "/admin/api/v1/nextcloud/connections", nextcloud)[0] == 200
                 assert store.load_nextcloud() == nextcloud
                 assert store.load() is None
-                assert save(port, "/api/v1/snapshot/connections", gitea)[0] == 200
+                assert save(port, "/admin/api/v1/snapshot/connections", gitea)[0] == 200
                 assert store.load() == {**nextcloud, **gitea}
                 updated = {**nextcloud, "nextcloud_password": "SYNTHETIC-ROTATED"}
-                assert save(port, "/api/v1/nextcloud/connections", updated)[0] == 200
+                assert save(port, "/admin/api/v1/nextcloud/connections", updated)[0] == 200
                 assert store.load() == {**updated, **gitea}
                 assert job.settings()["enabled"] is False
-                for path in ("/api/v1/nextcloud/connections",
-                             "/api/v1/snapshot/connections"):
+                for path in ("/admin/api/v1/nextcloud/connections",
+                             "/admin/api/v1/snapshot/connections"):
                     code, body = request(port, "GET", path)
                     assert code == 200
                     assert b"SYNTHETIC-NEXTCLOUD" not in body
@@ -105,14 +105,14 @@ def test_http_target_rotation_quarantines_existing_promotion_even_after_revert(
                 try:
                     changed = {**start, "vault_folder": "NewVault"}
                     store.nextcloud_probe = lambda _: False
-                    assert save(port, "/api/v1/nextcloud/connections", changed)[0] == 422
+                    assert save(port, "/admin/api/v1/nextcloud/connections", changed)[0] == 422
                     assert not runtime.quarantine_path.exists()
                     store.nextcloud_probe = lambda _: True
-                    assert save(port, "/api/v1/nextcloud/connections", changed)[0] == 200
+                    assert save(port, "/admin/api/v1/nextcloud/connections", changed)[0] == 200
                     assert runtime.quarantine_path.is_file()
                     assert runtime.configured() is False
                     assert promotion.submit("f"*32) == ("unconfigured", None)
-                    assert save(port, "/api/v1/nextcloud/connections", start)[0] == 200
+                    assert save(port, "/admin/api/v1/nextcloud/connections", start)[0] == 200
                     assert store.load_nextcloud() == start
                     assert runtime.configured() is False
                 finally:
