@@ -81,7 +81,7 @@
     return x;
   }
   async function post(url,body){
-    const csrf=(await get("/api/v1/session")).csrf;
+    const csrf=(await get("/admin/api/v1/session")).csrf;
     const r=await fetch(url,{method:"POST",credentials:"same-origin",mode:"same-origin",
       headers:{"Content-Type":"application/json","X-Obsidian-CSRF":csrf},
       body:JSON.stringify(body)});
@@ -167,7 +167,7 @@
   async function refresh(){
     if(busy)return;
     const generation=++refreshGeneration;
-    const rs=await Promise.allSettled(names.map(n=>get("/api/v1/"+n)));
+    const rs=await Promise.allSettled(names.map(n=>get("/admin/api/v1/"+n)));
     if(generation!==refreshGeneration)return;
     rs.forEach((r,i)=>{
       const n=names[i];
@@ -185,7 +185,7 @@
     if(busy)return;
     const generation=++configurationGeneration;
     try{
-      const d=await get("/api/v1/core-promotion/configuration");
+      const d=await get("/admin/api/v1/core-promotion/configuration");
       if(generation!==configurationGeneration)return;
       policy=d.policy_sha256;
       $("core-promotion-policy").value=policy;
@@ -225,7 +225,7 @@
     const body=scheduleRequest(n),sig=JSON.stringify(body);
     busy=true;invalidatePendingReads();
     try{
-      const result=await post("/api/v1/"+n+"/schedule-preview",{
+      const result=await post("/admin/api/v1/"+n+"/schedule-preview",{
         timezone:body.timezone,anchor_local_time:body.anchor_local_time,
         interval_seconds:body.interval_seconds
       });
@@ -252,13 +252,13 @@
     try{
       if(kind==="settings"){
         const body=scheduleRequest(n);
-        await post("/api/v1/"+n+"/settings",body);
+        await post("/admin/api/v1/"+n+"/settings",body);
         scheduleDirty[n]=false;
         if(scheduleTouched[n])scheduleTouched[n].clear();
         delete previewSpecs[n];
         note(n,"");
       }else{
-        const result=await post("/api/v1/"+n+"/runs",{request_id:requestId()});
+        const result=await post("/admin/api/v1/"+n+"/runs",{request_id:requestId()});
         note(n,"受付 "+result.outcome+" · Run ID "+result.run_id+"。実行結果は別途照合します。");
       }
     }catch(e){note(n,describe(e.message));}
@@ -267,11 +267,11 @@
   // Independent connection updates: no client-side copy of a saved secret,
   // no all-fields-at-once form, and no checkmark for unverified staged input.
   const connectionGroups={
-    nextcloud:{url:"/api/v1/nextcloud/connections",
+    nextcloud:{url:"/admin/api/v1/nextcloud/connections",
       fields:["webdav_url","vault_folder","nextcloud_user","nextcloud_password"]},
-    gitea:{url:"/api/v1/snapshot/connections",
+    gitea:{url:"/admin/api/v1/snapshot/connections",
       fields:["git_url","git_user","git_token","branch"]},
-    github:{url:"/api/v1/daily/connections",fields:["github_token"]}
+    github:{url:"/admin/api/v1/daily/connections",fields:["github_token"]}
   };
   // A constant-length placeholder is intentionally NOT an input value.
   // Password/token fields remain empty so the mask can never be submitted
@@ -387,7 +387,7 @@
     busy=true;
     invalidatePendingReads();
     try{
-      const r=await post("/api/v1/core-promotion/bootstrap",{core_commit:sha,policy_sha256:policy});
+      const r=await post("/admin/api/v1/core-promotion/bootstrap",{core_commit:sha,policy_sha256:policy});
       note("core-promotion","Checkpoint初期化済み。基準 "+r.baseline_commit+" / 最新 "+r.head_commit);
     }catch(e){note("core-promotion",describe(e.message));}
     finally{busy=false;await refresh();await configuration();}
@@ -399,7 +399,7 @@
     if(busy)return;
     const generation=++vaultGeneration;
     const rs=await Promise.allSettled([
-      get("/api/v1/vault-root"),get("/api/v1/vault-bindings")
+      get("/admin/api/v1/vault-root"),get("/admin/api/v1/vault-bindings")
     ]);
     if(generation!==vaultGeneration)return;
     if(rs[0].status==="fulfilled"){
@@ -471,12 +471,12 @@
     busy=true;invalidatePendingReads();
     try{
       const spec={
-        enroll:["/api/v1/vault-root/enrollment",{}],
-        list:["/api/v1/vault-root/candidates",{}],
-        enter:["/api/v1/vault-root/candidates",{parent:pick}],
-        preview:["/api/v1/vault-root/previews",{candidate:pick}],
-        activate:["/api/v1/vault-root/activations",{candidate:pick,confirm:true}],
-        rollback:["/api/v1/vault-root/rollbacks",{confirm:true}]
+        enroll:["/admin/api/v1/vault-root/enrollment",{}],
+        list:["/admin/api/v1/vault-root/candidates",{}],
+        enter:["/admin/api/v1/vault-root/candidates",{parent:pick}],
+        preview:["/admin/api/v1/vault-root/previews",{candidate:pick}],
+        activate:["/admin/api/v1/vault-root/activations",{candidate:pick,confirm:true}],
+        rollback:["/admin/api/v1/vault-root/rollbacks",{confirm:true}]
       };
       const [url,payload]=spec[kind];
       const result=await post(url,payload);
@@ -520,10 +520,10 @@
     busy=true;invalidatePendingReads();
     try{
       const spec={
-        preview:["/api/v1/vault-bindings/previews",{roles:{[role]:value}}],
-        save:["/api/v1/vault-bindings/saves",{handle:saved?.handle,confirm:true}],
-        reset:["/api/v1/vault-bindings/resets",{confirm:true}],
-        rollback:["/api/v1/vault-bindings/rollbacks",{confirm:true}]
+        preview:["/admin/api/v1/vault-bindings/previews",{roles:{[role]:value}}],
+        save:["/admin/api/v1/vault-bindings/saves",{handle:saved?.handle,confirm:true}],
+        reset:["/admin/api/v1/vault-bindings/resets",{confirm:true}],
+        rollback:["/admin/api/v1/vault-bindings/rollbacks",{confirm:true}]
       };
       const [url,payload]=spec[kind];
       const result=await post(url,payload);

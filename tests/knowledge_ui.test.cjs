@@ -56,8 +56,8 @@ async function mount({status, confirmAnswer = true, post} = {}) {
   const calls = {fetch: [], confirm: [], intervals: 0, cleared: 0};
   const fetch = async (url, options = {}) => {
     calls.fetch.push({url: String(url), options});
-    if (url === "/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
-    if (url === "/api/v1/knowledge" && !options.method) {
+    if (url === "/admin/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
+    if (url === "/admin/api/v1/knowledge" && !options.method) {
       if (!status) return {ok: false, async json() { return {error: "unavailable"}; }};
       return {ok: true, async json() { return status; }};
     }
@@ -110,7 +110,7 @@ test("loading the list posts with CSRF and renders count-only rows with a button
   const {panel} = await mount({status: enabled(), post});
   find(panel, "knowledge-load").listeners.click();
   await tick();
-  assert.deepEqual(sent, [["/api/v1/knowledge/conversations", {}, "tok"]]);
+  assert.deepEqual(sent, [["/admin/api/v1/knowledge/conversations", {}, "tok"]]);
   const box = find(panel, "knowledge-list");
   const text = allText(box);
   assert.match(text, /会話 4 件/);
@@ -142,7 +142,7 @@ test("starting a run asks for confirmation; cancelling sends nothing", async () 
   buttons(find(accepted.panel, "knowledge-list")).find((b) => b.textContent === "提案を作る").listeners.click();
   await tick();
   assert.deepEqual(sent.filter(([url]) => url.endsWith("/runs")),
-    [["/api/v1/knowledge/runs", {archive: "a".repeat(64), index: 0, part: 0}]]);
+    [["/admin/api/v1/knowledge/runs", {archive: "a".repeat(64), index: 0, part: 0}]]);
 });
 
 test("while a run is busy the list button is disabled and the panel polls", async () => {
@@ -186,7 +186,7 @@ test("switching the schedule on (checkbox + SAVE) needs confirmation and names t
   find(accepted.panel, "knowledge-enabled").listeners.change();
   find(accepted.panel, "knowledge-save").listeners.click();
   await tick();
-  assert.equal(sent[0][0], "/api/v1/knowledge/settings");
+  assert.equal(sent[0][0], "/admin/api/v1/knowledge/settings");
   assert.equal(sent[0][1].enabled, true);
   assert.match(find(accepted.panel, "knowledge-message").textContent, /設定を保存しました/);
 });
@@ -232,7 +232,7 @@ test("the form saves every setting, endpoint and model included, in one settings
   find(panel, "knowledge-anchor").value = "";
   find(panel, "knowledge-save").listeners.click();
   await tick();
-  assert.deepEqual(sent, [["/api/v1/knowledge/settings", {enabled: false,
+  assert.deepEqual(sent, [["/admin/api/v1/knowledge/settings", {enabled: false,
     llm_url: "https://other.example.invalid/v1", model: "model-b",
     interval_seconds: 7200, max_per_day: 8, max_pending: 25, anchor_minute: null}]]);
   find(panel, "knowledge-interval").value = "30";
@@ -255,7 +255,7 @@ test("the model list is fetched from the endpoint and offered for the Model fiel
   const {panel} = await mount({status: enabled({llm_url: "https://llm.example.invalid/v1", model: "m-a"}), post});
   find(panel, "knowledge-models").listeners.click();
   await tick();
-  assert.deepEqual(sent, ["/api/v1/knowledge/models"]);
+  assert.deepEqual(sent, ["/admin/api/v1/knowledge/models"]);
   const options = find(panel, "knowledge-model-list").children.map((o) => o.value);
   assert.deepEqual(options, ["m-a", "m-b"]);
   assert.match(find(panel, "knowledge-message").textContent, /2 件のモデル/);

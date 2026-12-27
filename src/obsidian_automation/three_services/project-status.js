@@ -36,7 +36,7 @@
     return body;
   }
   async function post(url, body) {
-    const csrf = (await get("/api/v1/session")).csrf;
+    const csrf = (await get("/admin/api/v1/session")).csrf;
     const response = await fetch(url, {
       method: "POST", credentials: "same-origin", mode: "same-origin",
       headers: {"Content-Type": "application/json", "X-Obsidian-CSRF": csrf},
@@ -162,7 +162,7 @@
   }
   async function refresh() {
     try {
-      renderStatus(await get("/api/v1/project-status"));
+      renderStatus(await get("/admin/api/v1/project-status"));
       if (busy && !timer) timer = setInterval(refresh, 3000);
       if (!busy && timer) { clearInterval(timer); timer = null; }
     } catch (e) { setMessage(describe(e.message)); }
@@ -175,7 +175,7 @@
         (schedule ? schedule.max_changes : 10) + " 件）。よろしいですか。")) return;
     setMessage("実行を開始しています…");
     try {
-      await post("/api/v1/project-status/runs", {apply: true});
+      await post("/admin/api/v1/project-status/runs", {apply: true});
       setMessage("実行中です。");
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
@@ -207,14 +207,14 @@
         Math.round(body.interval_seconds / 60) + " 分ごとに、GitHubの動きから Projectノートの status を自動で書き換えます" +
         "（同じノートは" + body.cooldown_hours + "時間に1回、1回に最大 " + body.max_changes + " 件）。")) return;
     try {
-      await post("/api/v1/project-status/settings", body);
+      await post("/admin/api/v1/project-status/settings", body);
       settingsForm.dirty = false;
       setMessage("設定を保存しました。");
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
   });
 
-  get("/api/v1/project-status").then((status) => {
+  get("/admin/api/v1/project-status").then((status) => {
     if (!status || status.version !== 1 || status.enabled !== true) return;
     panel.hidden = false;
     renderStatus(status);

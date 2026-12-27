@@ -32,8 +32,8 @@ async function mount({status, xhr, confirmAnswer = true, post} = {}) {
   const calls = {fetch: [], xhr: [], confirm: 0};
   const fetch = async (url, options = {}) => {
     calls.fetch.push({url: String(url), options});
-    if (url === "/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
-    if (url === "/api/v1/chat-import") {
+    if (url === "/admin/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
+    if (url === "/admin/api/v1/chat-import") {
       if (!status) return {ok: false, async json() { return {error: "unavailable"}; }};
       return {ok: true, async json() { return status; }};
     }
@@ -107,7 +107,7 @@ test("upload sends the ZIP with CSRF and zip content type, then selects the dete
   upload.listeners.click();
   await tick();
   const request = calls.xhr[0];
-  assert.equal(request.url, "/api/v1/chat-import/upload");
+  assert.equal(request.url, "/admin/api/v1/chat-import/upload");
   assert.equal(request.headers["Content-Type"], "application/zip");
   assert.equal(request.headers["X-Obsidian-CSRF"], "tok");
   assert.equal(request.body, file);
@@ -146,7 +146,7 @@ test("commit asks for confirmation; cancelling sends nothing", async () => {
   find(accepted.panel, "chat-import-provider").value = "chatgpt";
   find(accepted.panel, "chat-import-commit").listeners.click();
   await tick();
-  assert.deepEqual(sent, [["/api/v1/chat-import/inventory", {provider: "chatgpt", commit: true}]]);
+  assert.deepEqual(sent, [["/admin/api/v1/chat-import/inventory", {provider: "chatgpt", commit: true}]]);
   assert.match(find(accepted.panel, "chat-import-message").textContent,
     /確定しました: 追加 2 \/ 変更 0/);
 });

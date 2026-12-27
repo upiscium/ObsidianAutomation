@@ -197,3 +197,4 @@ dialog.eva-log #knowledge-runs,dialog.eva-log #project-status-runs{max-height:60
 dialog.eva-log p{margin:0 0 8px;font-family:var(--mono);font-size:12.5px;letter-spacing:.02em;overflow-wrap:anywhere}
 section.bootstrap{margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
 section.bootstrap h3{margin:0 0 6px;font-size:15px}
+#webdav-admin-link{color:var(--nerv);font-size:13px}

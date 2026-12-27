@@ -73,9 +73,9 @@ obsidian_automation.chatgpt_export_inspect`, `..._intake --provider
 * **Import panel (opt-in).** Start the app with `--chat-import-ui` to add a
   collapsible "チャット履歴の取り込み" section: upload one export ZIP (limit
   2 GiB, one at a time), automatic provider detection, inventory preview and
-  commit. Routes: `GET /api/v1/chat-import`, `POST
-  /api/v1/chat-import/upload` (`application/zip`, exact Origin + one-use CSRF,
-  30 s idle / 1 h total deadline) and `POST /api/v1/chat-import/inventory`.
+  commit. Routes: `GET /admin/api/v1/chat-import`, `POST
+  /admin/api/v1/chat-import/upload` (`application/zip`, exact Origin + one-use CSRF,
+  30 s idle / 1 h total deadline) and `POST /admin/api/v1/chat-import/inventory`.
   Data lives in a `0700` `chat-import/` directory under the service state,
   outside the Vault. Every response is count-only (no titles, ids or text).
   It writes nothing to the Vault, queues no Generation job and has no
@@ -111,19 +111,61 @@ intake and `knowledge_review` are still removed and come back in later steps
 
 | API | Behavior |
 | --- | --- |
-| `GET /api/v1/{snapshot,core-promotion,daily}` | Per-job persisted settings, last attempt and result |
-| `POST /api/v1/{name}/settings` | Set enabled/interval; refuses invalid or unconfigured |
-| `POST /api/v1/{name}/runs` | Durable request-ID admission; HTTP 202 is **not** effect success |
-| `GET /api/v1/{name}/runs/<run_id>` | Query exact result of the attempt |
-| `GET /api/v1/core-promotion/configuration` | Read-only readiness/policy SHA |
-| `POST /api/v1/core-promotion/bootstrap` | Explicit previously reflected Core baseline; no Vault PUT |
-| `GET /api/v1/session` | One-use CSRF token |
-| `GET/POST /api/v1/*/connections` | Fixed credential setup with bounded validation |
+| `GET /admin/api/v1/{snapshot,core-promotion,daily}` | Per-job persisted settings, last attempt and result |
+| `POST /admin/api/v1/{name}/settings` | Set enabled/interval; refuses invalid or unconfigured |
+| `POST /admin/api/v1/{name}/runs` | Durable request-ID admission; HTTP 202 is **not** effect success |
+| `GET /admin/api/v1/{name}/runs/<run_id>` | Query exact result of the attempt |
+| `GET /admin/api/v1/core-promotion/configuration` | Read-only readiness/policy SHA |
+| `POST /admin/api/v1/core-promotion/bootstrap` | Explicit previously reflected Core baseline; no Vault PUT |
+| `GET /admin/api/v1/session` | One-use CSRF token |
+| `GET/POST /admin/api/v1/*/connections` | Fixed credential setup with bounded validation |
+
+The page is at `/admin/`; assets (`/admin/static/`) and the API share the prefix. `/` and
+`/admin` answer a temporary redirect (302) to it. Outside the prefix only
+`GET /api/v1/health` answers (read-only, counts and times only), so a monitor that reads it
+on the bound address keeps working; everything else there is `404` (`405` for a POST).
 
 Routes for Formatter, B3, AI, ChatGPT Import, old systemd operations, and
-`/api/v1/workflows` are **not mounted**. All mutable routes require an Origin
-matching the bound HTTP Host and a one-use CSRF token. No arbitrary host path,
+`/admin/api/v1/workflows` are **not mounted**. All mutable routes require an Origin
+matching the bound HTTP Host (or `https://NAME` for an `--allowed-host`) and a one-use CSRF token. No arbitrary host path,
 unit name, command or script is accepted.
+
+## Under the Vault's own name (`/admin/`)
+
+A TLS proxy can serve this page as `/admin/` and the WebDAV account page
+(`docs/webdav-user-admin.md`) as `/admin/webdav/` on the name whose `/` is the Vault. Start
+the app with `--allowed-host NAME` and `--webdav-admin-link`, the account page with
+`--allowed-host NAME`. The proxy must:
+
+* match `/admin/` and `/admin/webdav/` ahead of any asset-cache rule (nginx: `location ^~`),
+  plus the exact paths `/admin` and `/admin/webdav`, and leave every other path to the Vault;
+* pass `Host` and `Origin` unchanged. A proxy that rewrites `Origin` voids the Origin check;
+* set `X-Forwarded-For` for the account page, whose failed-login limit is per client;
+* allow the chat-history upload (2 GiB, up to 1 h) if that panel is on.
+
+**The Vault becomes the same origin as this page.** Without a countermeasure, a script inside
+an HTML or SVG file of the Vault, opened in a browser, passes the Origin check, can read a CSRF
+token and can run any action here, and in the account page while the administrator is signed
+in. Install `configs/apache-vault-isolation.conf.example` on the Vault's Apache **before** the
+proxy serves `/admin/`: `Content-Security-Policy: sandbox` takes the origin away from every
+Vault response. Its cost: an HTML file opened straight from the Vault runs no script, and some
+browsers do not show a PDF in place. WebDAV clients ignore the header. A copy that a browser
+cached earlier has no such header: clear the browser's data for that name once.
+
+A Vault folder named exactly `admin` at the top level is hidden from WebDAV clients. Check that
+there is none; the same example refuses to create one.
+
+This app has no login of its own; put one in front of `/admin/` if the Vault's name is reachable
+by more people than the bound address. The login of the account page can guard both
+(nginx `auth_request`):
+
+* ask for exactly `/admin/webdav/` with `GET` and no body, and pass `Host` and `X-Forwarded-For`
+  there too. The other addresses of the account page redirect or issue a CSRF token;
+* nginx answers `500` when the account page says `429` (too many failed logins) or is down. Show
+  a message with `error_page 500`;
+* do not ask for the login at `/admin` itself, only redirect. A challenge there would extend the
+  administrator's login to the whole name, and browsers would send it to the Vault;
+* clear `Authorization` before the request goes to this app.
 
 ## Core Promotion safety
 
@@ -244,7 +286,7 @@ If another provider prerequisite becomes ready *after* a complete draft was
 saved, an explicit **Verify saved settings** action applies it without
 requiring any secret to be reentered.
 
-`GET /api/v1/{nextcloud,snapshot,daily}/connections` includes
+`GET /admin/api/v1/{nextcloud,snapshot,daily}/connections` includes
 per-field `verified | saved | stale | missing` codes, a
 `ready_to_verify` Boolean and a `values` dictionary restricted to
 **nonsecret** fields. The saved (or staged) WebDAV URL, Vault folder,
@@ -342,7 +384,7 @@ printed to the journal as `snapshot_deletions accepted=N tracked=M`.
 ## Failure banner
 
 A backup that stops silently is worse than one that fails loudly (the Snapshot once
-stayed frozen for 17 hours unnoticed). `GET /api/v1/health` reports, for every enabled
+stayed frozen for 17 hours unnoticed). `GET /admin/api/v1/health` reports, for every enabled
 service, how many of its latest finished runs failed in a row, and the page shows a red
 banner at the top while a service has reached its threshold: Snapshot 3, Core Promotion
 3, knowledge proposals 3 (a skipped slot is neutral) and GitHub Daily 2 (it runs once a

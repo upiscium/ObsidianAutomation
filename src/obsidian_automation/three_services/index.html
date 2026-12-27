@@ -5,18 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Obsidian Automation · 3 Services</title>
-<link rel="stylesheet" href="/static/three-services.css">
-<script defer src="/static/three-services.js"></script>
-<script defer src="/static/chat-import.js"></script>
-<script defer src="/static/knowledge.js"></script>
-<script defer src="/static/project-status.js"></script>
-<script defer src="/static/health.js"></script>
+<link rel="stylesheet" href="/admin/static/three-services.css">
+<script defer src="/admin/static/three-services.js"></script>
+<script defer src="/admin/static/chat-import.js"></script>
+<script defer src="/admin/static/knowledge.js"></script>
+<script defer src="/admin/static/project-status.js"></script>
+<script defer src="/admin/static/health.js"></script>
 </head>
 <body>
 <main class="shell">
   <header class="header">
     <div><p class="eyebrow">OBSIDIAN AUTOMATION</p><h1>Service Manager</h1>
-    <p class="muted">Snapshot / Core Promotion / GitHub Daily</p></div>
+    <p class="muted">Snapshot / Core Promotion / GitHub Daily</p>
+    <a id="webdav-admin-link" href="/admin/webdav/" hidden>WebDAV アカウント管理</a></div>
     <button type="button" id="refresh" class="outline">状態を更新</button>
   </header>
   <div id="global-message" role="status" aria-live="polite"></div>

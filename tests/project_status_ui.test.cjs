@@ -33,8 +33,8 @@ async function mount({status, confirmAnswer = true, post} = {}) {
   const calls = {fetch: [], confirm: []};
   const fetch = async (url, options = {}) => {
     calls.fetch.push({url: String(url), options});
-    if (url === "/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
-    if (url === "/api/v1/project-status" && !options.method) {
+    if (url === "/admin/api/v1/session") return {ok: true, async json() { return {csrf: "tok"}; }};
+    if (url === "/admin/api/v1/project-status" && !options.method) {
       if (!status) return {ok: false, async json() { return {error: "unavailable"}; }};
       return {ok: true, async json() { return status; }};
     }
@@ -87,7 +87,7 @@ test("there is no dry-run button; Run once asks for confirmation and applies", a
   run.listeners.click();
   await tick();
   assert.equal(calls.confirm.length, 1);
-  assert.deepEqual(sent, [["/api/v1/project-status/runs", {apply: true}]]);
+  assert.deepEqual(sent, [["/admin/api/v1/project-status/runs", {apply: true}]]);
 });
 
 test("cancelling the confirmation sends nothing, and Run once is disabled while busy", async () => {
@@ -117,7 +117,7 @@ test("the schedule is a checkbox in the settings dialog: SAVE posts it with ever
   find(panel, "project-status-save").listeners.click();
   await tick();
   assert.equal(calls.confirm.length, 1);  // switching it on names the brakes
-  assert.equal(sent[0][0], "/api/v1/project-status/settings");
+  assert.equal(sent[0][0], "/admin/api/v1/project-status/settings");
   assert.equal(sent[0][1].enabled, true);
   assert.equal(sent[0][1].interval_seconds, 21600);
 });
@@ -138,7 +138,7 @@ test("settings fields mirror the schedule and saving posts the edited values", a
   find(panel, "project-status-window").value = "14";
   find(panel, "project-status-save").listeners.click();
   await tick();
-  assert.deepEqual(sent[0], ["/api/v1/project-status/settings",
+  assert.deepEqual(sent[0], ["/admin/api/v1/project-status/settings",
     {enabled: false, interval_seconds: 21600, max_changes: 10, max_per_day: 12, cooldown_hours: 24,
      anchor_minute: 570, active_window_days: 14}]);
 });

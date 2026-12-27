@@ -44,17 +44,17 @@ def setup(tmp_path):
 
 
 def field(port,provider,name,value):
-    path={"nextcloud":"/api/v1/nextcloud/connections/field",
-          "gitea":"/api/v1/snapshot/connections/field",
-          "github":"/api/v1/daily/connections/field"}[provider]
+    path={"nextcloud":"/admin/api/v1/nextcloud/connections/field",
+          "gitea":"/admin/api/v1/snapshot/connections/field",
+          "github":"/admin/api/v1/daily/connections/field"}[provider]
     code,body=save(port,path,{"field":name,"value":value})
     return code,json.loads(body)
 
 
 def states(port,provider):
-    path={"nextcloud":"/api/v1/nextcloud/connections",
-          "gitea":"/api/v1/snapshot/connections",
-          "github":"/api/v1/daily/connections"}[provider]
+    path={"nextcloud":"/admin/api/v1/nextcloud/connections",
+          "gitea":"/admin/api/v1/snapshot/connections",
+          "github":"/admin/api/v1/daily/connections"}[provider]
     code,body=request(port,"GET",path)
     assert code==200
     return json.loads(body)
@@ -78,7 +78,7 @@ def test_independent_initial_fields_staged_private_then_verified(tmp_path):
         assert all(v=="verified" for v in states(port,"nextcloud")["fields"].values())
         pending=store.state/"connection-field-drafts.json"
         assert pending.is_file() and pending.stat().st_mode&0o777==0o600
-        for endpoint in ("/api/v1/nextcloud/connections","/api/v1/snapshot/connections"):
+        for endpoint in ("/admin/api/v1/nextcloud/connections","/admin/api/v1/snapshot/connections"):
             code,body=request(port,"GET",endpoint)
             assert code==200
             assert NEXTCLOUD["nextcloud_password"].encode() not in body
@@ -155,8 +155,8 @@ def test_reject_invalid_staged_field_without_private_state_mutation(
     store,job=setup(tmp_path)
     server,thread=run_server(store,job)
     try:
-        url=("/api/v1/nextcloud/connections/field" if group=="nextcloud"
-             else "/api/v1/snapshot/connections/field")
+        url=("/admin/api/v1/nextcloud/connections/field" if group=="nextcloud"
+             else "/admin/api/v1/snapshot/connections/field")
         code,body=save(server.server_port,url,{"field":name,"value":value})
         assert code==400
         assert store.load_nextcloud() is None
@@ -171,7 +171,7 @@ def test_fail_closed_on_invalid_draft_file(tmp_path):
     path.symlink_to(tmp_path/"secret.txt")
     server,thread=run_server(store,job)
     try:
-        code,body=request(server.server_port,"GET","/api/v1/nextcloud/connections")
+        code,body=request(server.server_port,"GET","/admin/api/v1/nextcloud/connections")
         assert code==503
         code,_=field(server.server_port,"nextcloud","vault_folder","Vault")
         assert code==400
@@ -184,16 +184,16 @@ def test_oneuse_csrf_and_no_public_fallback(tmp_path):
     store,job=setup(tmp_path)
     server,thread=run_server(store,job)
     try:
-        port=server.server_port;path="/api/v1/nextcloud/connections/field"
+        port=server.server_port;path="/admin/api/v1/nextcloud/connections/field"
         payload={"field":"vault_folder","value":"Vault"}
         origin=f"http://127.0.0.1:{port}"
         assert request(port,"POST",path,payload=payload,origin=origin)[0]==403
-        csrf=json.loads(request(port,"GET","/api/v1/session")[1])["csrf"]
+        csrf=json.loads(request(port,"GET","/admin/api/v1/session")[1])["csrf"]
         assert request(port,"POST",path,payload=payload,origin=origin,
                        csrf=csrf)[0]==200
         assert request(port,"POST",path,payload=payload,origin=origin,
                        csrf=csrf)[0]==403
-        assert request(port,"POST","/api/v1/formatter/connections/field",
+        assert request(port,"POST","/admin/api/v1/formatter/connections/field",
                        payload=payload,origin=origin)[0]==405
     finally:
         server.shutdown();thread.join(timeout=3);job.close()
@@ -211,7 +211,7 @@ def test_staged_gitea_can_be_verified_after_nextcloud_is_ready(tmp_path):
         for key, value in NEXTCLOUD.items():
             assert field(port, "nextcloud", key, value)[0] == 200
         assert states(port, "gitea")["ready_to_verify"] is True
-        code, response = save(port, "/api/v1/snapshot/connections/verify", {})
+        code, response = save(port, "/admin/api/v1/snapshot/connections/verify", {})
         assert code == 200
         assert json.loads(response)["field_result"] == "verified"
         assert store.load() == {**NEXTCLOUD, **GITEA}
@@ -228,7 +228,7 @@ def test_partial_draft_cannot_be_activated(tmp_path):
     try:
         port = server.server_port
         assert field(port, "gitea", "git_token", GITEA["git_token"])[0] == 200
-        code, body = save(port, "/api/v1/snapshot/connections/verify", {})
+        code, body = save(port, "/admin/api/v1/snapshot/connections/verify", {})
         assert code == 400
         assert GITEA["git_token"].encode() not in body
         assert store.load() is None
@@ -298,7 +298,7 @@ def test_post_commit_draft_cleanup_failure_is_not_false_invalid_request(
 
         monkeypatch.setattr(FieldDrafts,"committed",fail_after_commit)
         code, raw=save(server.server_port,
-                       "/api/v1/snapshot/connections/field",
+                       "/admin/api/v1/snapshot/connections/field",
                        {"field":"branch","value":"next"})
         body=json.loads(raw)
         assert code==503
@@ -344,7 +344,7 @@ def test_nonsecret_values_returned_for_configured_and_draft_fields_only(tmp_path
         # Complete and verify Nextcloud and then Gitea without re-entering
         # credentials; the real values remain available after restart.
         assert field(port, "nextcloud", "vault_folder", NEXTCLOUD["vault_folder"])[0] == 200
-        code, body = save(port, "/api/v1/snapshot/connections/verify", {})
+        code, body = save(port, "/admin/api/v1/snapshot/connections/verify", {})
         assert code == 200
         final_source = states(port, "nextcloud")
         final_git = states(port, "gitea")

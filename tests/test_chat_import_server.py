@@ -53,7 +53,7 @@ class Server:
         self.server.server_close()
 
     def token(self):
-        code, body = request(self.port, "GET", "/api/v1/session")
+        code, body = request(self.port, "GET", "/admin/api/v1/session")
         return json.loads(body)["csrf"]
 
     def post_zip(self, data, *, csrf=True, origin=True, content_type="application/zip",
@@ -66,7 +66,7 @@ class Server:
             headers["X-Obsidian-CSRF"] = self.token()
         if length is not None:
             headers["Content-Length"] = str(length)
-        conn.request("POST", "/api/v1/chat-import/upload", body=data, headers=headers)
+        conn.request("POST", "/admin/api/v1/chat-import/upload", body=data, headers=headers)
         result = conn.getresponse()
         code, body = result.status, result.read()
         conn.close()
@@ -88,11 +88,11 @@ def srv(tmp_path):
 def test_disabled_by_default_and_page_never_names_providers(tmp_path):
     server = Server(tmp_path, enabled=False)
     try:
-        assert request(server.port, "GET", "/api/v1/chat-import")[0] == 503
-        code, page = request(server.port, "GET", "/")
+        assert request(server.port, "GET", "/admin/api/v1/chat-import")[0] == 503
+        code, page = request(server.port, "GET", "/admin/")
         assert code == 200 and b"ChatGPT" not in page and b"Claude" not in page
         assert server.post_zip(zip_bytes([claude()]))[0] == 503
-        assert server.post_json("/api/v1/chat-import/inventory",
+        assert server.post_json("/admin/api/v1/chat-import/inventory",
                                 {"provider": "claude", "commit": False})[0] == 503
         assert not (tmp_path / "chat-import").exists()
     finally:
@@ -114,15 +114,15 @@ def test_claude_upload_inventory_roundtrip_is_count_only(srv, tmp_path):
     assert body["provider"] == "claude"
     assert body["counts"] == {"conversations": 2, "messages": 4, "empty_slots": 0}
     assert body["vault_write"] is False
-    code, preview = srv.post_json("/api/v1/chat-import/inventory",
+    code, preview = srv.post_json("/admin/api/v1/chat-import/inventory",
                                   {"provider": "claude", "commit": False})
     assert code == 200 and preview["status"] == "preview"
     assert preview["runs"][0]["added"] == 2
-    code, commit = srv.post_json("/api/v1/chat-import/inventory",
+    code, commit = srv.post_json("/admin/api/v1/chat-import/inventory",
                                  {"provider": "claude", "commit": True})
     assert code == 200 and commit["status"] == "committed_inventory_only"
     assert commit["generation_jobs_queued"] == 0
-    code, status = request(srv.port, "GET", "/api/v1/chat-import")
+    code, status = request(srv.port, "GET", "/admin/api/v1/chat-import")
     status = json.loads(status)
     assert code == 200 and status["ready_archives"] == 1
     assert status["scopes"]["private-claude"]["known_conversations"] == 2
@@ -137,12 +137,12 @@ def test_claude_upload_inventory_roundtrip_is_count_only(srv, tmp_path):
 def test_chatgpt_upload_detected_and_scopes_are_provider_bound(srv):
     code, body = srv.post_zip(zip_bytes([chatgpt()]))
     assert code == 200 and body["provider"] == "chatgpt", body
-    code, preview = srv.post_json("/api/v1/chat-import/inventory",
+    code, preview = srv.post_json("/admin/api/v1/chat-import/inventory",
                                   {"provider": "chatgpt", "commit": True})
     assert code == 200 and preview["runs"][0]["added"] == 1
     # A ChatGPT ZIP is not Claude input: it is skipped, never half-imported and never
     # recorded as a Claude rejection.
-    code, wrong = srv.post_json("/api/v1/chat-import/inventory",
+    code, wrong = srv.post_json("/admin/api/v1/chat-import/inventory",
                                 {"provider": "claude", "commit": False})
     assert code == 200 and wrong["runs"] == []
 
@@ -160,13 +160,13 @@ def test_garbage_and_oversize_and_bad_inventory_requests_are_refused(srv, tmp_pa
                     {"provider": "claude", "commit": "yes"},
                     {"provider": "claude"},
                     {"provider": "claude", "commit": False, "extra": 1}):
-        assert srv.post_json("/api/v1/chat-import/inventory", payload)[0] == 400
+        assert srv.post_json("/admin/api/v1/chat-import/inventory", payload)[0] == 400
 
 
 def test_truncated_upload_is_refused_and_cleaned(srv, tmp_path):
     data = zip_bytes([claude()])
     conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
-    conn.putrequest("POST", "/api/v1/chat-import/upload")
+    conn.putrequest("POST", "/admin/api/v1/chat-import/upload")
     conn.putheader("Content-Type", "application/zip")
     conn.putheader("Content-Length", str(len(data) + 50))
     conn.putheader("Origin", ORIGIN.format(port=srv.port))
@@ -185,15 +185,15 @@ def test_inventory_only_considers_ready_archives_of_the_requested_provider(srv, 
     """A ChatGPT ZIP published first must not be tried (and rejected) as a Claude export."""
     assert srv.post_zip(zip_bytes([chatgpt()]))[0] == 200
     assert srv.post_zip(zip_bytes([claude()]))[0] == 200
-    code, preview = srv.post_json("/api/v1/chat-import/inventory",
+    code, preview = srv.post_json("/admin/api/v1/chat-import/inventory",
                                   {"provider": "claude", "commit": False})
     assert code == 200
     assert [run["status"] for run in preview["runs"]] != ["normalization_rejected"]
     assert preview["runs"][0]["added"] == 1  # the Claude archive itself was inventoried
-    code, committed = srv.post_json("/api/v1/chat-import/inventory",
+    code, committed = srv.post_json("/admin/api/v1/chat-import/inventory",
                                     {"provider": "claude", "commit": True})
     assert code == 200 and len(committed["runs"]) == 1 and committed["runs"][0]["added"] == 1
-    code, other = srv.post_json("/api/v1/chat-import/inventory",
+    code, other = srv.post_json("/admin/api/v1/chat-import/inventory",
                                 {"provider": "chatgpt", "commit": True})
     assert code == 200 and len(other["runs"]) == 1 and other["runs"][0]["added"] == 1
     # nothing was recorded as a rejection for either scope
@@ -203,6 +203,6 @@ def test_inventory_only_considers_ready_archives_of_the_requested_provider(srv, 
         assert db.execute("SELECT COUNT(*) FROM rejections").fetchone()[0] == 0
     finally:
         db.close()
-    status = json.loads(request(srv.port, "GET", "/api/v1/chat-import")[1])
+    status = json.loads(request(srv.port, "GET", "/admin/api/v1/chat-import")[1])
     assert status["scopes"]["private-claude"]["known_conversations"] == 1
     assert status["scopes"]["private-chatgpt"]["known_conversations"] == 1

@@ -1,6 +1,6 @@
 /* Failure banner. A service that failed several runs in a row is shown at the top
    of the page, so a stopped backup is noticed without opening each panel. Counts
-   and times only; the data comes from GET /api/v1/health. */
+   and times only; the data comes from GET /admin/api/v1/health. */
 (() => {
   "use strict";
   const mount = document.querySelector("main");
@@ -42,7 +42,7 @@
 
   async function refresh() {
     try {
-      const response = await fetch("/api/v1/health", {credentials: "same-origin", cache: "no-store"});
+      const response = await fetch("/admin/api/v1/health", {credentials: "same-origin", cache: "no-store"});
       if (!response.ok) return;
       render(await response.json());
     } catch (e) { /* the banner is advisory; a failed read leaves it as it was */ }

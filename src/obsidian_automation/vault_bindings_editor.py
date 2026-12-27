@@ -220,7 +220,7 @@ class _Handle:
 
 
 class VaultBindingsService:
-    """``/api/v1/vault-bindings*``. Built only with ``--vault-bindings-ui``."""
+    """``/admin/api/v1/vault-bindings*``. Built only with ``--vault-bindings-ui``."""
 
     def __init__(self, store: SetupStore, *, context, transport, fence_factory,
                  proof: ProviderProof = CURRENT_PROVIDER_PROOF,

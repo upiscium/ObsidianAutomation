@@ -23,7 +23,8 @@ The user name cannot be changed (a rename is a new user with a new password).
 ## Safety rules
 
 - The administrator is a **separate account** with its own password file; a WebDAV user can
-  never administer. Five failed logins from one client block that client for ten minutes. Behind
+  never administer. Five failed logins from one client block that client for ten minutes (a
+  request without any password is refused but neither counted nor logged). Behind
   NPM the client is the right-most `X-Forwarded-For` entry (the one NPM itself appended; an
   unparsable value falls back to the NPM address), so one LAN user cannot lock the others out,
   and the audit log names the real client. Control characters in a password are refused.
@@ -48,6 +49,11 @@ python -m obsidian_automation.webdav_user_admin \
   --state /var/lib/webdav-user-admin --bind 10.12.2.9 --port 18092 \
   --allowed-host vault-admin.arc.upiscium.dev --allow-ip 10.12.1.1 --allow-ip 127.0.0.1
 ```
+
+The page is at `/admin/webdav/`; its assets and API are under the same prefix
+(`/admin/webdav/static/`, `/admin/webdav/api/v1/`), so a proxy can serve it next to the main
+management page (`/admin/`). `/`, `/admin`, `/admin/` and `/admin/webdav` answer a temporary
+redirect (302) to it, behind the same login; every other path outside the prefix is `404`.
 
 `--bind` must be loopback or RFC 1918. `--protect NAME` (repeatable) replaces the default
 list of users that start out locked. No console script is added.
@@ -76,7 +82,8 @@ list of users that start out locked. No console script is added.
 6. NPM (internal instance): a proxy host `vault-admin.arc.upiscium.dev` to
    `http://10.12.2.9:18092`, HTTPS forced, **no NPM access list and no NPM Basic auth** (the
    page does its own Basic login), plus the internal DNS record.
-7. Check: unauthenticated `401`; create a throw-away user, authenticate it against the WebDAV
+7. Check: `/admin/webdav/` unauthenticated `401`, with the login `200`, and `/` redirects to it;
+   create a throw-away user, authenticate it against the WebDAV
    (`PROPFIND` `207`), delete it, and see `401`.
 
 Rollback: `systemctl disable --now webdav-user-admin`, restore the users file ownership

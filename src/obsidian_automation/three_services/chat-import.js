@@ -38,7 +38,7 @@
     if (!response.ok) throw Error(body.error || "read_unavailable");
     return body;
   }
-  async function session() { return (await get("/api/v1/session")).csrf; }
+  async function session() { return (await get("/admin/api/v1/session")).csrf; }
   async function postJson(url, body) {
     const csrf = await session();
     const response = await fetch(url, {
@@ -54,7 +54,7 @@
   function uploadZip(file, onProgress) {
     return session().then((csrf) => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/v1/chat-import/upload");
+      xhr.open("POST", "/admin/api/v1/chat-import/upload");
       xhr.setRequestHeader("Content-Type", "application/zip");
       xhr.setRequestHeader("X-Obsidian-CSRF", csrf);
       xhr.upload.onprogress = (event) => {
@@ -117,7 +117,7 @@
     for (const node of rows) summary.appendChild(node);
   }
   async function refresh() {
-    try { renderSummary(await get("/api/v1/chat-import")); }
+    try { renderSummary(await get("/admin/api/v1/chat-import")); }
     catch (e) { setMessage(describe(e.message)); }
   }
   function receiptText(result) {
@@ -155,7 +155,7 @@
     setBusy(true);
     setMessage(commit ? "在庫を確定中…" : "プレビュー中…");
     try {
-      const result = await postJson("/api/v1/chat-import/inventory", {provider: provider.value, commit});
+      const result = await postJson("/admin/api/v1/chat-import/inventory", {provider: provider.value, commit});
       setMessage((commit ? "確定しました: " : "プレビュー: ") + receiptText(result));
     } catch (e) {
       setMessage(describe(e.message));
@@ -169,7 +169,7 @@
 
   // Hide the whole panel unless the server enabled it for this process.
   panel.hidden = true;
-  get("/api/v1/chat-import").then((status) => {
+  get("/admin/api/v1/chat-import").then((status) => {
     if (!status || status.version !== 1 || status.enabled !== true) return;
     panel.hidden = false;
     setBusy(false);
