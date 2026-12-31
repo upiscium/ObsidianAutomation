@@ -128,6 +128,22 @@ test("success is shown only when current connection and generation verify", asyn
 });
 
 
+test("Next run says so when the schedule is off, and only then", async () => {
+  const next = async (settings) => {
+    const values = jobs(true, true, true);
+    Object.assign(values["/admin/api/v1/snapshot"].settings, settings);
+    return (await mount(values))("snapshot-next").textContent;
+  };
+  assert.equal(await next({enabled: false}), "自動実行オフ");
+  assert.equal(await next({enabled: false, configured: false}), "—");
+  assert.equal(await next({enabled: true, next_due: null}), "—");
+  assert.match(await next({enabled: true, next_due: 1800000000}), /^2027-01-15 /);
+  // The badge still tells the last result.
+  const el = await mount(jobs(true, true, true));
+  assert.equal(el("snapshot-status").textContent, "保存・検証済み");
+  assert.equal(el("snapshot-next").className, "off");
+});
+
 test("Daily success on Vault A stays historical after Vault B is reconfigured", async () => {
   const values = jobs(true, true, true);
   values["/admin/api/v1/daily"] = daily(true, false);

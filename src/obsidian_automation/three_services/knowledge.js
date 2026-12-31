@@ -143,7 +143,8 @@
     busy = status.busy === true;
     if (!busy && message.textContent === RUNNING) setMessage(""); // it is over
     const rows = [];
-    rows.push(...row("定期実行", schedule.enabled ? "オン（次回 " + when(schedule.next_due) + "）" : "オフ"));
+    rows.push(...row("自動実行", schedule.enabled ? "オン（次回 " + when(schedule.next_due) + "）" : "オフ"));
+    if (!schedule.enabled) rows[1].className = "off";
     rows.push(...row("今日の提案", schedule.proposed_today + " 件"));
     if (schedule.last_skip) rows.push(...row("直近の見送り", SKIP[schedule.last_skip] || schedule.last_skip));
     statusBox.textContent = "";

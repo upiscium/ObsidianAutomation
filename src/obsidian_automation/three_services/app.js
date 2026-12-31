@@ -145,7 +145,10 @@
     msg(n+"-configured",settings.configured?"設定済み":"未設定");
     $(n+"-configured").dataset.state=settings.configured?"verified":"missing";
     msg(n+"-last",r?(runWord(r.status)+" / "+dateText(r.completed??r.created)+(v.past?" （前の接続先）":"")):"—");
-    msg(n+"-next",settings.enabled?dateText(settings.next_due):"—");
+    // Off only when the server says so; an unset job is off too, but "未設定" already says why.
+    const off=settings.enabled===false&&settings.configured;
+    msg(n+"-next",off?"自動実行オフ":settings.enabled?dateText(settings.next_due):"—");
+    $(n+"-next").className=off?"off":"";
     $(n+"-enabled").disabled=false;
     $(n+"-interval").disabled=false;
     if(!scheduleDirty[n]){
@@ -192,7 +195,7 @@
         $(n+"-status").dataset.kind="unknown";
         msg(n+"-status","状態を取得できません");
         $(n+"-configured").dataset.state="missing";
-        msg(n+"-configured","—");msg(n+"-last","—");msg(n+"-next","—");
+        msg(n+"-configured","—");msg(n+"-last","—");msg(n+"-next","—");$(n+"-next").className="";
         for(const s of ["enabled","interval","save","run"])$(n+"-"+s).disabled=true;
       }
     });
