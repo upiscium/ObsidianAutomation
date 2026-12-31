@@ -80,7 +80,7 @@
   const fPerDay = field("knowledge-per-day", "1日の上限（件）", {type: "number", min: 1, max: 100, step: 1});
   const fPending = field("knowledge-pending", "承認待ちの上限（件）", {type: "number", min: 1, max: 1000, step: 1});
   const fAnchor = field("knowledge-anchor", "起点時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
-  const saveButton = text("button", "SAVE", {id: "knowledge-save"});
+  const saveButton = text("button", "SAVE", {id: "knowledge-save", className: "primary"});
   const closeButton = text("button", "閉じる", {className: "outline", type: "button"});
   const dialogMessage = text("p", "", {id: "knowledge-dialog-message", className: "feedback"});
   const settingsForm = el("div", {id: "knowledge-settings", className: "knowledge-settings"},

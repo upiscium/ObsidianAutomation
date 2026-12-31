@@ -62,7 +62,7 @@
   const fCooldown = field("project-status-cooldown", "同じノートの変更間隔（時間）", {type: "number", min: 1, max: 720, step: 1});
   const fWindow = field("project-status-window", "活動とみなす日数（コミットの期間）", {type: "number", min: 1, max: 90, step: 1});
   const fAnchor = field("project-status-anchor", "起点時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
-  const saveButton = text("button", "SAVE", {id: "project-status-save"});
+  const saveButton = text("button", "SAVE", {id: "project-status-save", className: "primary"});
   const closeButton = text("button", "閉じる", {className: "outline", type: "button"});
   const dialogMessage = text("p", "", {id: "project-status-dialog-message", className: "feedback"});
   const settingsForm = el("div", {id: "project-status-settings", className: "knowledge-settings"},
