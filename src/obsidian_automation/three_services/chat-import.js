@@ -71,7 +71,7 @@
   }
 
   const fileInput = el("input", {type: "file", id: "chat-import-file", accept: ".zip,application/zip"});
-  const uploadButton = text("button", "アップロードして形式を判定", {id: "chat-import-upload", disabled: true});
+  const uploadButton = text("button", "アップロードして形式を判定", {id: "chat-import-upload", className: "primary", disabled: true});
   const provider = el("select", {id: "chat-import-provider", disabled: true}, Object.keys(LABELS).map(
     (key) => text("option", LABELS[key], {value: key})));
   const previewButton = text("button", "取り込む内容を確認", {id: "chat-import-preview", className: "outline", disabled: true});

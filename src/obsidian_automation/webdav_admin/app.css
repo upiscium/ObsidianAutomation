@@ -16,8 +16,7 @@ h2::before{content:"";display:inline-block;width:22px;height:12px;margin-inline-
 .secret-value{margin:10px 0;padding:10px 12px;border:1px solid var(--control);background:var(--sky);
   font:18px/1.5 var(--mono);overflow-wrap:anywhere;user-select:all}
 #secret button{margin:12px 8px 0 0}
-#create-submit{margin-top:16px;border-color:#fff;background:var(--red);color:#fff}
-#create-submit:hover{background:var(--struct)}
+#create-submit{margin-top:16px}
 label{display:grid;gap:5px;margin-top:14px;font-size:14px}
 
 /* Users: columns on a wide screen, one block per user on a phone. */
@@ -31,7 +30,7 @@ th:last-child,td:last-child{text-align:end}
 .menu button{border:0;border-bottom:1px solid var(--line);background:none;font-weight:400;text-align:start}
 .menu button:last-child{border-bottom:0}
 .menu button:hover{background:var(--hover)}
-.menu .danger{color:var(--warn);font-weight:700}
+.menu .danger{font-weight:700}
 .row-form{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .row-form input,.row-form select{flex:1 1 100%}
 @media(max-width:690px){

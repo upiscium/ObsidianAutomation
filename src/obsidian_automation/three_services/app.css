@@ -55,15 +55,6 @@ dd{font:500 15px/1.4 var(--digits);overflow-wrap:anywhere;word-break:keep-all}
 .gear{display:inline-flex;align-items:center;gap:7px}
 .gear-icon{display:inline-flex;flex:none;width:18px;height:18px}
 
-/* The main action is filled. What cannot be undone keeps the frame:
-   the first checkpoint and the confirmed import inventory. */
-.service button:not(.outline),.panel button:not(.outline),.connections button:not(.outline),#eva-warning-close{
-  border-color:#fff;background:var(--red);color:#fff}
-.service button:not(.outline):hover,.panel button:not(.outline):hover,.connections button:not(.outline):hover{background:var(--struct)}
-.shell button:disabled,.shell button:disabled:hover{border-color:var(--line);background:var(--panel);color:var(--muted)}
-#core-promotion-bootstrap:enabled,#chat-import-commit:enabled{border-color:var(--control);background:var(--panel);color:var(--text)}
-#core-promotion-bootstrap:enabled:hover,#chat-import-commit:enabled:hover{border-color:var(--text);background:var(--hover)}
-
 /* Forms */
 label{display:grid;gap:5px;color:var(--text);font-size:14px}
 .toggle{display:flex;align-items:center;gap:10px;min-height:44px;font-size:16px;font-weight:700}
