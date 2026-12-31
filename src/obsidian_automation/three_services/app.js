@@ -383,7 +383,7 @@
     if(!/^[0-9a-f]{40}$/.test(sha)){
       note("core-promotion","基準SHAは40文字の小文字hexで入力してください。");return;
     }
-    if(!confirm("指定コミットでCheckpointを初期化します。Vaultは変更しません。続行しますか？"))return;
+    if(!await (globalThis.askInPage||confirm)("指定コミットでCheckpointを初期化します。Vaultは変更しません。続行しますか？"))return;
     busy=true;
     invalidatePendingReads();
     try{
@@ -467,7 +467,7 @@
       msg("vault-root-message","切替前に同じ候補をPreviewしてください。");return;
     }
     if(["activate","rollback"].includes(kind)&&
-       !confirm("Vaultの参照先を変更します。Vault内のファイルは移動せず、各JobをOffにします。既存のCore Promotion Checkpointは再検証が必要です。続行しますか？"))return;
+       !await (globalThis.askInPage||confirm)("Vaultの参照先を変更します。Vault内のファイルは移動せず、各JobをOffにします。既存のCore Promotion Checkpointは再検証が必要です。続行しますか？"))return;
     busy=true;invalidatePendingReads();
     try{
       const spec={
@@ -516,7 +516,7 @@
       msg("vault-bindings-message","この項目をPreviewし直してください。");return;
     }
     if(["save","reset","rollback"].includes(kind)&&
-       !confirm("選択した設定を保存し、必要なJobをOffにします。Vaultのノートは移動しません。続行しますか？"))return;
+       !await (globalThis.askInPage||confirm)("選択した設定を保存し、必要なJobをOffにします。Vaultのノートは移動しません。続行しますか？"))return;
     busy=true;invalidatePendingReads();
     try{
       const spec={

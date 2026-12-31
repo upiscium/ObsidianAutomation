@@ -39,6 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
 
+from .look import ASSETS as LOOK_ASSETS
+
 NAME = re.compile(r"[a-z][a-z0-9._-]{2,31}\Z")
 _USER_ROUTE = re.compile(r"/admin/webdav/api/v1/users/([a-z][a-z0-9._-]{2,31})/(password|description|lock|role|delete)\Z")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
@@ -61,12 +63,13 @@ _PAGE = "/admin/webdav/"
 # Temporary (302): a cached permanent redirect would outlive a rollback.
 _REDIRECTS = ("/", "/admin", "/admin/", "/admin/webdav")
 _ASSETS = {
-    _PAGE: ("index.html", "text/html; charset=utf-8"),
-    "/admin/webdav/static/webdav-admin.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/admin/webdav/static/webdav-admin.css": ("app.css", "text/css; charset=utf-8"),
+    _PAGE: ("webdav_admin/index.html", "text/html; charset=utf-8"),
+    "/admin/webdav/static/webdav-admin.js": ("webdav_admin/app.js", "text/javascript; charset=utf-8"),
+    "/admin/webdav/static/webdav-admin.css": ("webdav_admin/app.css", "text/css; charset=utf-8"),
+    **{f"/admin/webdav/look/{name}": (f"look/{name}", mime) for name, mime in LOOK_ASSETS.items()},
 }
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-        "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        "img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 class UserAdminError(ValueError):
@@ -575,7 +578,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in _ASSETS:
                 filename, mime = _ASSETS[self.path]
                 self._send(200, files("obsidian_automation").joinpath(
-                    "webdav_admin", filename).read_bytes(), mime)
+                    filename).read_bytes(), mime)
             elif self.path in _REDIRECTS:
                 self._send(302, b"", "text/plain; charset=utf-8", {"Location": _PAGE})
             elif self.path == "/admin/webdav/api/v1/session":

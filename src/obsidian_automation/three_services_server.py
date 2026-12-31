@@ -27,6 +27,7 @@ from .chat_import_service import ImportRefused
 from .knowledge_service import KnowledgeRefused
 from .project_status_service import ProjectStatusRefused
 from .job_health import aggregate
+from .look import ASSETS as LOOK_ASSETS
 from .phase_schedule import StaleScheduleError, preview as phase_preview
 from .vault_root_activation import reset_pin_after_connection_save
 
@@ -54,17 +55,19 @@ _HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?")
 # both under one name (``--webdav-admin-link``).
 _WEBDAV_LINK = b'<a id="webdav-admin-link" href="/admin/webdav/"'
 _ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/static/three-services.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/static/three-services.css": ("app.css", "text/css; charset=utf-8"),
+    "/": ("three_services/index.html", "text/html; charset=utf-8"),
+    "/static/three-services.js": ("three_services/app.js", "text/javascript; charset=utf-8"),
+    "/static/three-services.css": ("three_services/app.css", "text/css; charset=utf-8"),
     # Renders its panel only when --chat-import-ui enabled the API.
-    "/static/chat-import.js": ("chat-import.js", "text/javascript; charset=utf-8"),
+    "/static/chat-import.js": ("three_services/chat-import.js", "text/javascript; charset=utf-8"),
     # Renders its panel only when --knowledge-ui enabled the API.
-    "/static/knowledge.js": ("knowledge.js", "text/javascript; charset=utf-8"),
+    "/static/knowledge.js": ("three_services/knowledge.js", "text/javascript; charset=utf-8"),
     # Renders its panel only when --project-status-ui enabled the API.
-    "/static/project-status.js": ("project-status.js", "text/javascript; charset=utf-8"),
+    "/static/project-status.js": ("three_services/project-status.js", "text/javascript; charset=utf-8"),
     # Failure banner: renders only when a service has failed repeatedly.
-    "/static/health.js": ("health.js", "text/javascript; charset=utf-8"),
+    "/static/health.js": ("three_services/health.js", "text/javascript; charset=utf-8"),
+    # The look, the confirmation and the fonts, shared with the WebDAV account page.
+    **{f"/look/{name}": (f"look/{name}", mime) for name, mime in LOOK_ASSETS.items()},
 }
 
 
@@ -193,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
             ("Cache-Control", "no-store"),
             ("Content-Security-Policy",
              "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+             "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
@@ -314,9 +317,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path in _ASSETS:
                 filename, mime = _ASSETS[self.path]
-                body = files("obsidian_automation").joinpath(
-                    "three_services", filename
-                ).read_bytes()
+                body = files("obsidian_automation").joinpath(filename).read_bytes()
                 if self.path == "/" and self.server.webdav_admin_link:
                     body = body.replace(_WEBDAV_LINK + b" hidden", _WEBDAV_LINK)
                 self._send(200, body, mime)

@@ -151,7 +151,7 @@
   });
   async function inventory(commit) {
     if (busy) return;
-    if (commit && !confirm(LABELS[provider.value] + " の在庫を確定します。Vaultには書き込みません。")) return;
+    if (commit && !await (globalThis.askInPage||confirm)(LABELS[provider.value] + " の在庫を確定します。Vaultには書き込みません。")) return;
     setBusy(true);
     setMessage(commit ? "在庫を確定中…" : "プレビュー中…");
     try {

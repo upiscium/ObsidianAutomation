@@ -170,7 +170,7 @@
 
   runButton.addEventListener("click", async () => {
     if (busy) return;
-    if (!confirm("GitHubの動きを見て、Projectノートの status を今すぐ書き換えます" +
+    if (!await (globalThis.askInPage||confirm)("GitHubの動きを見て、Projectノートの status を今すぐ書き換えます" +
         "（同じノートは" + (schedule ? schedule.cooldown_hours : 24) + "時間に1回、1回に最大 " +
         (schedule ? schedule.max_changes : 10) + " 件）。よろしいですか。")) return;
     setMessage("実行を開始しています…");
@@ -203,7 +203,7 @@
     if (!whole.every(Number.isInteger) || body.interval_seconds < 3600) {
       setMessage("値を確認してください（間隔は60分以上、上限は整数）"); return;
     }
-    if (body.enabled && !(schedule && schedule.enabled) && !confirm("自動実行をオンにします。" +
+    if (body.enabled && !(schedule && schedule.enabled) && !await (globalThis.askInPage||confirm)("自動実行をオンにします。" +
         Math.round(body.interval_seconds / 60) + " 分ごとに、GitHubの動きから Projectノートの status を自動で書き換えます" +
         "（同じノートは" + body.cooldown_hours + "時間に1回、1回に最大 " + body.max_changes + " 件）。")) return;
     try {

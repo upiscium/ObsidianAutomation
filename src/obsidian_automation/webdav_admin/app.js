@@ -106,7 +106,7 @@
     const holder = el("div", {className: "row-form"}, [select, save, cancel]);
     save.addEventListener("click", async () => {
       const role = select.value;
-      if (role !== user.role && !confirm("ユーザー " + user.name + " の権限を " + ROLE[role] + " にします。" +
+      if (role !== user.role && !await (globalThis.askInPage||confirm)("ユーザー " + user.name + " の権限を " + ROLE[role] + " にします。" +
           ROLE_HINT[role] + "このユーザーで接続している端末に、すぐ反映されます。よろしいですか。")) return;
       try {
         await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/role", {role});
@@ -144,7 +144,7 @@
 
   async function remove(user) {
     if (user.locked) { setMessage(describe("user_locked")); return; }
-    if (!confirm("ユーザー " + user.name + " を削除します。このユーザーで接続している端末は、すぐに接続できなくなります。よろしいですか。")) return;
+    if (!await (globalThis.askInPage||confirm)("ユーザー " + user.name + " を削除します。このユーザーで接続している端末は、すぐに接続できなくなります。よろしいですか。")) return;
     try {
       await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/delete", {confirm: user.name});
       setMessage("削除しました。");

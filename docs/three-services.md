@@ -120,7 +120,8 @@ intake and `knowledge_review` are still removed and come back in later steps
 | `GET /admin/api/v1/session` | One-use CSRF token |
 | `GET/POST /admin/api/v1/*/connections` | Fixed credential setup with bounded validation |
 
-The page is at `/admin/`; assets (`/admin/static/`) and the API share the prefix. `/` and
+The page is at `/admin/`; assets (`/admin/static/`, and `/admin/look/` for the
+look, the confirmation and the fonts shared with the account page) and the API share the prefix. `/` and
 `/admin` answer a temporary redirect (302) to it. Outside the prefix only
 `GET /api/v1/health` answers (read-only, counts and times only), so a monitor that reads it
 on the bound address keeps working; everything else there is `404` (`405` for a POST).

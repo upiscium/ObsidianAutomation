@@ -203,7 +203,7 @@
 
   async function start(item) {
     if (busy) return;
-    if (!confirm("この会話から、ローカルLLMで提案を1件作り、Vaultの 04-AI/Proposals/ に新規作成します。" +
+    if (!await (globalThis.askInPage||confirm)("この会話から、ローカルLLMで提案を1件作り、Vaultの 04-AI/Proposals/ に新規作成します。" +
         "既存のファイルは変更しません。よろしいですか。")) return;
     setMessage("提案を開始しています…");
     try {
@@ -255,7 +255,7 @@
         !/^https?:\/\//.test(body.llm_url) || !body.model) {
       setMessage("値を確認してください（Endpointはhttp(s)のURL、Modelは必須、間隔は60分以上、上限は整数）"); return;
     }
-    if (body.enabled && !(schedule && schedule.enabled) && !confirm("自動実行をオンにします。" +
+    if (body.enabled && !(schedule && schedule.enabled) && !await (globalThis.askInPage||confirm)("自動実行をオンにします。" +
         Math.round(body.interval_seconds / 60) + " 分ごとに、未処理の会話を1件ずつ自動で選び、Vaultに提案を新規作成します（1日 " +
         body.max_per_day + " 件まで、未承認が " + body.max_pending + " 件以上なら停止）。")) return;
     try {
