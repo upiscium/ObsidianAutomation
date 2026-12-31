@@ -90,7 +90,7 @@ test("enabled panel shows the schedule state and never offers a title or text", 
   assert.equal(panel.tag, "section");
   assert.match(allText(panel), /Knowledge Gen/);
   const text = allText(find(panel, "knowledge-status"));
-  assert.match(text, /定期実行\|オン/);
+  assert.match(text, /自動実行\|オン/);
   assert.match(text, /今日の提案\|2 件/);
   assert.match(text, /直近の見送り\|1日の上限/);
   assert.doesNotMatch(text, /60 分|基準時刻|モデル/);  // settings live in the dialog, not duplicated here

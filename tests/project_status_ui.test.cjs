@@ -68,7 +68,7 @@ test("the enabled panel shows the state and count-only run summaries, without de
   assert.equal(panel.tag, "section");
   assert.match(allText(panel), /Project Updater/);
   const text = allText(find(panel, "project-status-status"));
-  assert.match(text, /定期実行\|オン/);
+  assert.match(text, /自動実行\|オン/);
   assert.match(text, /今日の変更\|1 件/);
   assert.doesNotMatch(text, /360 分|基準時刻/);  // settings live in the dialog
   assert.doesNotMatch(allText(panel), /GitHubの直近の動きから/);  // no description text
