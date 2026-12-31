@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const ERRORS = {
-    invalid_name: "ユーザー名が不正です（英小文字で始まり、英数字と . _ - 、3〜32 文字）",
+    invalid_name: "このユーザー名は使えません（英小文字、数字、. _ - で3〜32文字。先頭は英小文字）",
     invalid_password: "パスワードは 12〜128 文字で、コロンと制御文字は使えません",
     invalid_description: "説明は 80 文字までで、制御文字は使えません",
     user_exists: "同じ名前のユーザーがすでにあります",
@@ -71,14 +71,14 @@
     const close = text("button", "閉じる", {id: "secret-close"});
     close.addEventListener("click", () => { secretBox.hidden = true; secretBox.textContent = ""; });
     for (const node of [
-      text("h2", "新しいパスワード（ユーザー: " + name + "）"), value,
+      text("h2", name + " の新しいパスワード"), value,
       text("p", "このパスワードは、この画面でしか表示されません。保管してから閉じてください。",
         {className: "muted"}), copy, close]) secretBox.appendChild(node);
   }
 
   function resetForm(user) {
     const input = el("input", {type: "password", autocomplete: "new-password",
-      placeholder: "空欄なら自動生成（指定する場合は 12 文字以上）"});
+      placeholder: "空欄なら自動生成（指定は12文字以上）"});
     const run = text("button", "再発行する", {className: "reset-run"});
     const cancel = text("button", "やめる");
     const holder = el("div", {className: "row-form"}, [input, run, cancel]);
@@ -107,10 +107,10 @@
     save.addEventListener("click", async () => {
       const role = select.value;
       if (role !== user.role && !await (globalThis.askInPage||confirm)("ユーザー " + user.name + " の権限を " + ROLE[role] + " にします。" +
-          ROLE_HINT[role] + "このユーザーで接続している端末に、すぐ反映されます。よろしいですか。")) return;
+          ROLE_HINT[role] + "このユーザーで接続している端末に、すぐ反映されます。", "変更する")) return;
       try {
         await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/role", {role});
-        setMessage("権限を変更しました。");
+        setMessage("");
       } catch (e) { setMessage(describe(e.message)); }
       await load();
     });
@@ -126,7 +126,7 @@
     save.addEventListener("click", async () => {
       try {
         await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/description", {description: input.value});
-        setMessage("説明を保存しました。");
+        setMessage("");
       } catch (e) { setMessage(describe(e.message)); }
       await load();
     });
@@ -137,17 +137,17 @@
   async function toggleLock(user) {
     try {
       await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/lock", {locked: !user.locked});
-      setMessage(user.locked ? "ロックを解除しました。" : "ロックしました。");
+      setMessage("");
     } catch (e) { setMessage(describe(e.message)); }
     await load();
   }
 
   async function remove(user) {
     if (user.locked) { setMessage(describe("user_locked")); return; }
-    if (!await (globalThis.askInPage||confirm)("ユーザー " + user.name + " を削除します。このユーザーで接続している端末は、すぐに接続できなくなります。よろしいですか。")) return;
+    if (!await (globalThis.askInPage||confirm)("ユーザー " + user.name + " を削除します。このユーザーで接続している端末は、すぐに接続できなくなります。この画面からは元に戻せません。", "削除する")) return;
     try {
       await api("POST", "/admin/webdav/api/v1/users/" + user.name + "/delete", {confirm: user.name});
-      setMessage("削除しました。");
+      setMessage("");
     } catch (e) { setMessage(describe(e.message)); }
     await load();
   }
@@ -184,7 +184,7 @@
           item("削除", "danger delete", () => remove(user))]) menu.appendChild(button);
       });
       table.appendChild(el("tr", {}, [cell, text("td", user.role ? ROLE[user.role] : "-"),
-        text("td", user.description || "-"),
+        text("td", user.description || ""),
         text("td", user.updated || "-"), actions]));
     }
     usersBox.appendChild(table);
@@ -209,7 +209,7 @@
       const result = await api("POST", "/admin/webdav/api/v1/users", body);
       if (result.password) showSecret(result.name, result.password);
       name.value = description.value = password.value = "";
-      setMessage("ユーザーを追加しました。");
+      setMessage("");
     } catch (e) { setMessage(describe(e.message)); }
     await load();
   });

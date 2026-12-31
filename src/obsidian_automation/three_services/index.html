@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Obsidian Automation · 3 Services</title>
+<title>Obsidian Automation</title>
 <link rel="stylesheet" href="/admin/look/base.css">
 <link rel="stylesheet" href="/admin/static/three-services.css">
 <script defer src="/admin/look/confirm.js"></script>
@@ -17,9 +17,8 @@
 <body>
 <main class="shell">
   <header class="header">
-    <div><p class="eyebrow">OBSIDIAN AUTOMATION</p><h1>Service Manager</h1>
-    <p class="muted">Snapshot / Core Promotion / GitHub Daily</p>
-    <a id="webdav-admin-link" href="/admin/webdav/" hidden>WebDAV アカウント管理</a></div>
+    <div><h1>Obsidian Automation</h1>
+    <a id="webdav-admin-link" href="/admin/webdav/" hidden>WebDAV ユーザー管理</a></div>
     <button type="button" id="refresh" class="outline">状態を更新</button>
   </header>
   <div id="global-message" role="status" aria-live="polite"></div>
@@ -30,7 +29,7 @@
       <div class="actions"><button id="snapshot-run" class="outline" disabled>Run Once</button><button type="button" id="snapshot-config" class="outline gear" data-dialog="snapshot-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="snapshot-message" role="status"></p>
       <dialog class="eva-dialog" id="snapshot-dialog" aria-labelledby="snapshot-dialog-title">
-        <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="snapshot-dialog-title">Snapshot</h2></div>
+        <div class="eva-dialog-head"><span class="eva-tag">設定</span><h2 id="snapshot-dialog-title">Snapshot</h2></div>
         <div class="controls">
           <label class="toggle"><input type="checkbox" id="snapshot-enabled" disabled> 自動実行 <span id="snapshot-enabled-state" class="field-state" data-state="loading">確認中</span></label>
           <label>実行間隔(秒)<input type="number" id="snapshot-interval" min="60" max="86400" value="3600" disabled><span id="snapshot-interval-state" class="field-state" data-state="loading">確認中</span></label>
@@ -51,7 +50,7 @@
       <div class="actions"><button id="core-promotion-run" class="outline" disabled>Run Once</button><button type="button" id="core-promotion-config" class="outline gear" data-dialog="core-promotion-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="core-promotion-message" role="status"></p>
       <dialog class="eva-dialog" id="core-promotion-dialog" aria-labelledby="core-promotion-dialog-title">
-        <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="core-promotion-dialog-title">Core Promotion</h2></div>
+        <div class="eva-dialog-head"><span class="eva-tag">設定</span><h2 id="core-promotion-dialog-title">Core Promotion</h2></div>
         <div class="controls">
           <label class="toggle"><input type="checkbox" id="core-promotion-enabled" disabled> 自動実行 <span id="core-promotion-enabled-state" class="field-state" data-state="loading">確認中</span></label>
           <label>実行間隔(秒)<input type="number" id="core-promotion-interval" min="60" max="86400" value="3600" disabled><span id="core-promotion-interval-state" class="field-state" data-state="loading">確認中</span></label>
@@ -64,7 +63,7 @@
         </div>
         <section class="bootstrap" id="core-promotion-bootstrap-section">
           <h3>初回Checkpoint設定 <span id="core-promotion-checkpoint-status" class="field-state" data-state="loading">確認中</span></h3>
-          <p class="muted">公開用Projectionと一致する、レビュー済みObsidianCoreコミットの完全なSHAを指定します。Vault内容が一致することを確認してから実行してください。処理はCheckpointを作成し、Vaultには書き込みません。</p>
+          <p class="muted">公開用Projectionと一致する、レビュー済みのObsidianCoreコミットを指定します。先に、Vaultの内容が一致することを確かめてください。Vaultには書き込みません。</p>
           <label>Policy SHA-256<input id="core-promotion-policy" readonly></label>
           <label>基準となるCore commit SHA（40文字）<input id="core-promotion-baseline" type="text" pattern="[0-9a-f]{40}" maxlength="40" autocomplete="off"></label>
           <div class="actions"><button id="core-promotion-bootstrap" type="button" disabled>Checkpointを初期化</button></div>
@@ -79,7 +78,7 @@
       <div class="actions"><button id="daily-run" class="outline" disabled>Run Once</button><button type="button" id="daily-config" class="outline gear" data-dialog="daily-dialog"><span class="gear-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 1.5 21 6.75v10.5L12 22.5 3 17.25V6.75z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4.2v3M12 16.8v3M5.2 8.1l2.6 1.5M16.2 14.4l2.6 1.5M18.8 8.1l-2.6 1.5M7.8 14.4l-2.6 1.5"/></svg></span>設定</button></div>
       <p class="feedback" id="daily-message" role="status"></p>
       <dialog class="eva-dialog" id="daily-dialog" aria-labelledby="daily-dialog-title">
-        <div class="eva-dialog-head"><span class="eva-tag">CONFIG</span><h2 id="daily-dialog-title">GitHub Daily</h2></div>
+        <div class="eva-dialog-head"><span class="eva-tag">設定</span><h2 id="daily-dialog-title">GitHub Daily</h2></div>
         <div class="controls">
           <label class="toggle"><input type="checkbox" id="daily-enabled" disabled> 自動実行 <span id="daily-enabled-state" class="field-state" data-state="loading">確認中</span></label>
           <label>実行間隔(秒)<input type="number" id="daily-interval" min="3600" max="86400" value="86400" disabled><span id="daily-interval-state" class="field-state" data-state="loading">確認中</span></label>
@@ -97,14 +96,14 @@
   </section>
   <section class="panels" id="panels" aria-label="機能パネル"></section>
   <details class="connections" id="vault-settings">
-    <summary>Vault管理設定（Root / Folder Mapping）</summary>
+    <summary>Vault管理設定</summary>
     <p class="muted">RootやSystemの変更後は再検証が必要です。変更した機能の自動実行はOffになります。</p>
     <div class="vault-grid">
       <section aria-labelledby="vault-root-title">
         <h3 id="vault-root-title">Vault Root</h3>
         <dl><dt>現在のRoot</dt><dd><span id="vault-root-active">—</span> <span id="vault-root-status" class="field-state" data-state="loading">確認中</span></dd><dt>アカウント検証</dt><dd><span id="vault-root-enrolled">—</span> <span id="vault-enrollment-status" class="field-state" data-state="loading">確認中</span></dd><dt>Provider</dt><dd id="vault-root-provider">—</dd></dl>
         <div class="actions"><button type="button" id="vault-root-enroll" class="outline">アカウントを検証</button><button type="button" id="vault-root-list" class="outline">候補フォルダを表示</button></div>
-        <label>候補（選択前にPreview）
+        <label>候補フォルダ（切り替える前にPreview）
           <select id="vault-root-candidate" aria-label="Vaultルート候補"><option value="">候補を取得してください</option></select>
         </label>
         <div class="actions">
@@ -123,7 +122,7 @@
           <div class="setting-control">
             <input id="vault-bindings-daily" autocomplete="off" placeholder="00-DailyNote">
             <button type="button" id="vault-bindings-daily-preview" class="outline">Preview</button>
-            <button type="button" id="vault-bindings-daily-save" disabled>個別保存</button>
+            <button type="button" id="vault-bindings-daily-save" disabled>保存</button>
             <span id="vault-bindings-daily-status" class="field-state" role="status" data-state="loading">確認中</span>
           </div>
         </div>
@@ -132,7 +131,7 @@
           <div class="setting-control">
             <input id="vault-bindings-project" autocomplete="off" placeholder="10-Project">
             <button type="button" id="vault-bindings-project-preview" class="outline">Preview</button>
-            <button type="button" id="vault-bindings-project-save" disabled>個別保存</button>
+            <button type="button" id="vault-bindings-project-save" disabled>保存</button>
             <span id="vault-bindings-project-status" class="field-state" role="status" data-state="loading">確認中</span>
           </div>
         </div>
@@ -160,7 +159,7 @@
           <label for="field-nextcloud-webdav_url">WebDAV URL</label>
           <div class="setting-control">
             <input type="url" id="field-nextcloud-webdav_url" placeholder="https://dav.example.net/webdav/" autocomplete="off">
-            <button type="button" id="save-nextcloud-webdav_url" class="outline">個別保存</button>
+            <button type="button" id="save-nextcloud-webdav_url" class="outline">保存</button>
             <span id="status-nextcloud-webdav_url" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -168,7 +167,7 @@
           <label for="field-nextcloud-vault_folder">Vault folder</label>
           <div class="setting-control">
             <input type="text" id="field-nextcloud-vault_folder" placeholder="Vault / URL自体がVaultなら /" autocomplete="off">
-            <button type="button" id="save-nextcloud-vault_folder" class="outline">個別保存</button>
+            <button type="button" id="save-nextcloud-vault_folder" class="outline">保存</button>
             <span id="status-nextcloud-vault_folder" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -176,7 +175,7 @@
           <label for="field-nextcloud-nextcloud_user">User</label>
           <div class="setting-control">
             <input type="text" id="field-nextcloud-nextcloud_user" autocomplete="off">
-            <button type="button" id="save-nextcloud-nextcloud_user" class="outline">個別保存</button>
+            <button type="button" id="save-nextcloud-nextcloud_user" class="outline">保存</button>
             <span id="status-nextcloud-nextcloud_user" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -184,11 +183,11 @@
           <label for="field-nextcloud-nextcloud_password">Password / App password</label>
           <div class="setting-control">
             <input type="password" id="field-nextcloud-nextcloud_password" autocomplete="new-password">
-            <button type="button" id="save-nextcloud-nextcloud_password" class="outline">個別保存</button>
+            <button type="button" id="save-nextcloud-nextcloud_password" class="outline">保存</button>
             <span id="status-nextcloud-nextcloud_password" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
-        <button type="button" id="verify-nextcloud" class="outline" disabled>保存済み項目の接続を検証</button>
+        <button type="button" id="verify-nextcloud" class="outline" disabled>保存した値で接続を検証</button>
         <p class="feedback" id="nextcloud-message" role="status"></p>
       </section>
       <section class="connection-provider" aria-label="Gitea · Snapshot">
@@ -197,7 +196,7 @@
           <label for="field-gitea-git_url">Git HTTPS URL</label>
           <div class="setting-control">
             <input type="url" id="field-gitea-git_url" placeholder="https://gitea.example/owner/ObsidianVault.git" autocomplete="off">
-            <button type="button" id="save-gitea-git_url" class="outline">個別保存</button>
+            <button type="button" id="save-gitea-git_url" class="outline">保存</button>
             <span id="status-gitea-git_url" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -205,7 +204,7 @@
           <label for="field-gitea-git_user">User</label>
           <div class="setting-control">
             <input type="text" id="field-gitea-git_user" autocomplete="off">
-            <button type="button" id="save-gitea-git_user" class="outline">個別保存</button>
+            <button type="button" id="save-gitea-git_user" class="outline">保存</button>
             <span id="status-gitea-git_user" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -213,7 +212,7 @@
           <label for="field-gitea-git_token">Token</label>
           <div class="setting-control">
             <input type="password" id="field-gitea-git_token" autocomplete="new-password">
-            <button type="button" id="save-gitea-git_token" class="outline">個別保存</button>
+            <button type="button" id="save-gitea-git_token" class="outline">保存</button>
             <span id="status-gitea-git_token" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
@@ -221,11 +220,11 @@
           <label for="field-gitea-branch">Branch</label>
           <div class="setting-control">
             <input type="text" id="field-gitea-branch" placeholder="main" autocomplete="off">
-            <button type="button" id="save-gitea-branch" class="outline">個別保存</button>
+            <button type="button" id="save-gitea-branch" class="outline">保存</button>
             <span id="status-gitea-branch" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
-        <button type="button" id="verify-gitea" class="outline" disabled>保存済み項目の接続を検証</button>
+        <button type="button" id="verify-gitea" class="outline" disabled>保存した値で接続を検証</button>
         <p class="feedback" id="gitea-message" role="status"></p>
       </section>
       <section class="connection-provider" aria-label="GitHub · Daily">
@@ -234,17 +233,17 @@
           <label for="field-github-github_token">Access token</label>
           <div class="setting-control">
             <input type="password" id="field-github-github_token" autocomplete="new-password">
-            <button type="button" id="save-github-github_token" class="outline">個別保存</button>
+            <button type="button" id="save-github-github_token" class="outline">保存</button>
             <span id="status-github-github_token" class="field-state" data-state="loading" role="status" aria-live="polite">確認中</span>
           </div>
         </div>
-        <button type="button" id="verify-github" class="outline" disabled>保存済み項目の接続を検証</button>
+        <button type="button" id="verify-github" class="outline" disabled>保存した値で接続を検証</button>
         <p class="feedback" id="github-message" role="status"></p>
       </section>
     </div>
   </details>
 <dialog class="eva-dialog eva-warning" id="eva-warning" aria-labelledby="eva-warning-title">
-  <div class="eva-dialog-head"><span class="eva-tag">WARNING</span><h2 id="eva-warning-title">警告</h2></div>
+  <div class="eva-dialog-head"><h2 id="eva-warning-title">まだ保存していません</h2></div>
   <p id="eva-warning-text" role="alert"></p>
   <div class="actions"><button type="button" id="eva-warning-close">了解</button></div>
 </dialog>

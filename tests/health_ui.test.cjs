@@ -58,9 +58,8 @@ test("a failing service is named with its streak, start and last success", async
   assert.equal(banner.hidden, false);
   const shown = text(banner);
   assert.match(shown, /連続で失敗しているサービスがあります/);
-  assert.match(shown, /Snapshot（バックアップ）\ が 17 回連続で失敗しています/);
-  assert.match(shown, /Knowledge Gen が 3 回連続で失敗しています/);
-  assert.match(shown, /最後の成功: 記録なし/);
+  assert.match(shown, /Snapshot（バックアップ）：17回連続（[^）]+から）。最後の成功は[^。]+。(?!理由)/);
+  assert.match(shown, /Knowledge Gen：3回連続（[^）]+から）。成功の記録はありません。理由は「ログ」に出ます。/);
   assert.doesNotMatch(shown, /GitHub Daily/);
 });
 

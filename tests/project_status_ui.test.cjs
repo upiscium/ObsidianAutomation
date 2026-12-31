@@ -73,24 +73,24 @@ test("the enabled panel shows the state and count-only run summaries, without de
   assert.doesNotMatch(text, /360 分|基準時刻/);  // settings live in the dialog
   assert.doesNotMatch(allText(panel), /GitHubの直近の動きから/);  // no description text
   const runs = allText(find(panel, "project-status-runs"));
-  assert.match(runs, /完了 \/ 定期 \/ 書き込みあり \/ 対象 8 件 \/ 変更 1 件 \/ 24時間以内に変更済み 2 \/ note_changed 1/);
+  assert.match(runs, /完了 \/ 定期 \/ 対象 8 件 \/ 変更 1 件 \/ 24時間以内に変更済み 2 \/ note_changed 1/);
 });
 
-test("there is no dry-run button; Run once asks for confirmation and applies", async () => {
+test("there is no dry-run button; Run Once asks for confirmation and applies", async () => {
   const sent = [];
   const post = async (url, options) => { sent.push([url, JSON.parse(options.body)]); return {ok: true, async json() { return {}; }}; };
   const {panel, calls} = await mount({status: enabled(), post});
   assert.equal(find(panel, "project-status-check"), null);
   assert.equal(find(panel, "project-status-schedule"), null);
   const run = find(panel, "project-status-apply");
-  assert.equal(run.textContent, "Run once");
+  assert.equal(run.textContent, "Run Once");
   run.listeners.click();
   await tick();
   assert.equal(calls.confirm.length, 1);
   assert.deepEqual(sent, [["/admin/api/v1/project-status/runs", {apply: true}]]);
 });
 
-test("cancelling the confirmation sends nothing, and Run once is disabled while busy", async () => {
+test("cancelling the confirmation sends nothing, and Run Once is disabled while busy", async () => {
   const sent = [];
   const post = async (url) => { sent.push(url); return {ok: true, async json() { return {}; }}; };
   const {panel} = await mount({status: enabled(), confirmAnswer: false, post});
@@ -167,7 +167,7 @@ test("recent runs live in a log dialog opened by the log button, not in the pane
   assert.equal(panel.children.filter((c) => c.tag === "h3" && /直近の実行/.test(c.textContent)).length, 0);
   find(panel, "project-status-log").listeners.click();
   assert.equal(dialog.open, true);
-  assert.match(allText(find(dialog, "project-status-runs")), /完了 \/ 定期 \/ 書き込みあり/);
+  assert.match(allText(find(dialog, "project-status-runs")), /完了 \/ 定期/);
 });
 
 test("the gear button carries an inline SVG icon", async () => {

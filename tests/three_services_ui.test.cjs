@@ -111,15 +111,19 @@ test("old-target successful receipts are historical, not currently verified", as
   for (const id of ["snapshot", "daily", "core-promotion"]) {
     assert.equal(el(id + "-status").dataset.kind, "unknown");
   }
-  assert.match(el("snapshot-status").textContent, /旧接続先/);
-  assert.match(el("core-promotion-status").textContent, /旧接続先/);
+  assert.match(el("snapshot-status").textContent, /今の接続先は未検証/);
+  assert.match(el("core-promotion-status").textContent, /今の接続先は未検証/);
   assert.match(el("core-promotion-message").textContent, /旧Checkpoint/);
+  for (const id of ["snapshot", "daily", "core-promotion"]) {
+    assert.match(el(id + "-last").textContent, /^SUCCESS .*（前の接続先）$/);
+  }
 });
 
 test("success is shown only when current connection and generation verify", async () => {
   const el = await mount(jobs(true, true, true));
   for (const id of ["snapshot", "daily", "core-promotion"]) {
     assert.equal(el(id + "-status").dataset.kind, "ok");
+    assert.doesNotMatch(el(id + "-last").textContent, /前の接続先/);
   }
 });
 
@@ -130,7 +134,7 @@ test("Daily success on Vault A stays historical after Vault B is reconfigured", 
   const el = await mount(values);
   assert.equal(el("daily-configured").textContent, "設定済み");
   assert.equal(el("daily-status").dataset.kind, "unknown");
-  assert.match(el("daily-status").textContent, /旧接続先/);
+  assert.match(el("daily-status").textContent, /今の接続先は未検証/);
 });
 
 test("slow pre-mutation refresh cannot overwrite the post-save result", async () => {
@@ -177,7 +181,7 @@ test("slow pre-mutation refresh cannot overwrite the post-save result", async ()
   el("snapshot-preview").listeners.click();
   for (let i = 0; i < 8; i++)
     await new Promise(resolve => setImmediate(resolve));
-  assert.match(el("snapshot-message").textContent, /Preview成功/);
+  assert.equal(el("snapshot-message").textContent, "");  // the three times say it
   assert.match(el("snapshot-preview-result").textContent, /次の3回/);
 
   // An older refresh begins, then the operator saves. The newer GET
@@ -190,6 +194,7 @@ test("slow pre-mutation refresh cannot overwrite the post-save result", async ()
     await new Promise(resolve => setImmediate(resolve));
   assert.equal(mutated, true);
   assert.equal(el("snapshot-message").textContent, "");
+  assert.equal(el("snapshot-dialog-message").textContent, "保存しました。");  // only in the dialog, and gone at the next edit
   assert.equal(el("snapshot-status").dataset.kind, "unknown");
 
   resolveOld(reply(snapshot(true)));
@@ -347,7 +352,7 @@ test("saving without phase-preview never changes configured job", async () => {
   el("snapshot-save").listeners.click();
   for (let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(mutated,false);
-  assert.match(el("eva-warning-text").textContent,/Previewしてください/);
+  assert.match(el("eva-warning-text").textContent,/先にPreviewを押し/);
 });
 
 

@@ -8,7 +8,7 @@
   if (!main) return;
   const mount = (document.getElementById && document.getElementById("panels")) || main;
   const RUN = {queued: "待機中", running: "実行中", ok: "完了", failed: "失敗", skipped: "見送り"};
-  const MODE = {apply: "書き込みあり", dry_run: "確認のみ"};
+  const MODE = {dry_run: "確認のみ"}; // the usual mode writes, and needs no word
   const HELD = {unchanged: "変更なし", cooldown: "24時間以内に変更済み", no_snapshot: "GitHubを読めない",
                 not_automatic: "自動では変えない状態", run_cap: "1回の上限"};
   const SKIP = {busy: "別の実行中", daily_cap: "1日の上限"};
@@ -61,24 +61,24 @@
   const fPerDay = field("project-status-per-day", "1日の変更の上限（件）", {type: "number", min: 1, max: 500, step: 1});
   const fCooldown = field("project-status-cooldown", "同じノートの変更間隔（時間）", {type: "number", min: 1, max: 720, step: 1});
   const fWindow = field("project-status-window", "活動とみなす日数（コミットの期間）", {type: "number", min: 1, max: 90, step: 1});
-  const fAnchor = field("project-status-anchor", "基準時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
+  const fAnchor = field("project-status-anchor", "起点時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
   const saveButton = text("button", "SAVE", {id: "project-status-save"});
   const closeButton = text("button", "閉じる", {className: "outline", type: "button"});
   const dialogMessage = text("p", "", {id: "project-status-dialog-message", className: "feedback"});
   const settingsForm = el("div", {id: "project-status-settings", className: "knowledge-settings"},
     [fInterval.node, fPerRun.node, fPerDay.node, fCooldown.node, fWindow.node, fAnchor.node]);
   const dialog = el("dialog", {className: "eva-dialog", id: "project-status-dialog"}, [
-    el("div", {className: "eva-dialog-head"}, [text("span", "CONFIG", {className: "eva-tag"}), text("h2", "Project Updater")]),
+    el("div", {className: "eva-dialog-head"}, [text("span", "設定", {className: "eva-tag"}), text("h2", "Project Updater")]),
     enabledLabel, settingsForm, dialogMessage,
     el("div", {className: "actions"}, [saveButton, closeButton])
   ]);
   const gearButton = el("button", {className: "outline gear", id: "project-status-config", type: "button"},
     [gearIcon(), text("span", "設定")]);
-  const runButton = text("button", "Run once", {id: "project-status-apply", className: "outline"});
+  const runButton = text("button", "Run Once", {id: "project-status-apply", className: "outline"});
   const runsBox = el("div", {id: "project-status-runs"});
   const logClose = text("button", "閉じる", {className: "outline", type: "button"});
   const logDialog = el("dialog", {className: "eva-dialog eva-log", id: "project-status-log-dialog"}, [
-    el("div", {className: "eva-dialog-head"}, [text("span", "LOG", {className: "eva-tag"}), text("h2", "Project Updater")]),
+    el("div", {className: "eva-dialog-head"}, [text("span", "ログ", {className: "eva-tag"}), text("h2", "Project Updater")]),
     runsBox, el("div", {className: "actions"}, [logClose])
   ]);
   const logButton = text("button", "ログ", {className: "outline", id: "project-status-log", type: "button"});
@@ -101,12 +101,15 @@
   const openDialog = () => { if (dialog.showModal) { if (!dialog.open) dialog.showModal(); } else dialog.open = true; };
   const closeDialog = () => { if (dialog.close) dialog.close(); else dialog.open = false; };
 
+  const RUNNING = "実行中です。";
   let busy = false;
   let schedule = null;
   let timer = null;
   const setMessage = (value) => { message.textContent = value; dialogMessage.textContent = value; };
   const when = (seconds) => (typeof seconds === "number")
-    ? new Date(seconds * 1000).toLocaleString("ja-JP") : "-";
+    ? new Date(seconds * 1000).toLocaleString("ja-JP", Object.assign(
+      new Date(seconds * 1000).getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"},
+      {month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"})) : "-";
   const pad = (n) => String(n).padStart(2, "0");
   const clock = (minute) => pad(Math.floor(minute / 60)) + ":" + pad(minute % 60);
   const parseClock = (value) => {
@@ -131,6 +134,7 @@
   function renderStatus(status) {
     schedule = status.schedule;
     busy = status.busy === true;
+    if (!busy && message.textContent === RUNNING) setMessage(""); // it is over
     const rows = [];
     rows.push(...row("定期実行", schedule.enabled ? "オン（次回 " + when(schedule.next_due) + "）" : "オフ"));
     rows.push(...row("今日の変更", schedule.changed_today + " 件"));
@@ -152,8 +156,8 @@
     const runs = status.recent_runs || [];
     if (!runs.length) runsBox.appendChild(text("p", "まだ実行していません。", {className: "muted"}));
     for (const run of runs) {
-      const detail = [RUN[run.status] || run.status, run.trigger === "scheduled" ? "定期" : "手動",
-                      MODE[run.mode] || run.mode];
+      const detail = [RUN[run.status] || run.status, run.trigger === "scheduled" ? "定期" : "手動"];
+      if (run.mode !== "apply") detail.push(MODE[run.mode] || run.mode);
       const counts = summarize(run.counts);
       if (counts) detail.push(counts);
       if (run.error_code) detail.push(SKIP[run.error_code] || run.error_code);
@@ -172,11 +176,11 @@
     if (busy) return;
     if (!await (globalThis.askInPage||confirm)("GitHubの動きを見て、Projectノートの status を今すぐ書き換えます" +
         "（同じノートは" + (schedule ? schedule.cooldown_hours : 24) + "時間に1回、1回に最大 " +
-        (schedule ? schedule.max_changes : 10) + " 件）。よろしいですか。")) return;
+        (schedule ? schedule.max_changes : 10) + " 件）。", "書き換える")) return;
     setMessage("実行を開始しています…");
     try {
       await post("/admin/api/v1/project-status/runs", {apply: true});
-      setMessage("実行中です。");
+      setMessage(RUNNING);
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
   });
@@ -205,7 +209,7 @@
     }
     if (body.enabled && !(schedule && schedule.enabled) && !await (globalThis.askInPage||confirm)("自動実行をオンにします。" +
         Math.round(body.interval_seconds / 60) + " 分ごとに、GitHubの動きから Projectノートの status を自動で書き換えます" +
-        "（同じノートは" + body.cooldown_hours + "時間に1回、1回に最大 " + body.max_changes + " 件）。")) return;
+        "（同じノートは" + body.cooldown_hours + "時間に1回、1回に最大 " + body.max_changes + " 件）。", "オンにする")) return;
     try {
       await post("/admin/api/v1/project-status/settings", body);
       settingsForm.dirty = false;
