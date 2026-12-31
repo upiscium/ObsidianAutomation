@@ -15,6 +15,8 @@ from .artifact_lifecycle import ArtifactLifecycleError, _decode_json_object
 
 PROVIDER_NAME = "openai-compatible"
 IDENTITY_BINDING = "identifier-only"
+# TSUMGI counts requests per service by this self-declared name; other servers ignore it.
+CLIENT_NAME = "obsidian-automation"
 DEFAULT_TIMEOUT_SECONDS = 120.0
 MAX_TIMEOUT_SECONDS = 600.0
 MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -261,7 +263,7 @@ def request_json(
         )
 
     data: bytes | None = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "X-TSUMGI-Client": CLIENT_NAME}
     if payload is not None:
         try:
             data = json.dumps(
