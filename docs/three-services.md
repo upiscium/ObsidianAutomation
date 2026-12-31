@@ -86,7 +86,9 @@ obsidian_automation.chatgpt_export_inspect`, `..._intake --provider
 `python -m obsidian_automation.knowledge_proposal list|propose` turns one
 imported conversation (ChatGPT or Claude export ZIP, one conversation per
 run) into a single proposal note using the existing OpenAI-compatible
-generator against the configured endpoint (the local TSUMGI API). The note is
+generator against the configured endpoint (the local TSUMGI API). Each request
+names its sender in the `X-TSUMGI-Client: obsidian-automation` header, which
+TSUMGI uses only to count requests per service. The note is
 written to a local directory only (`--out`), created exclusively (an existing
 file is never overwritten), never to the Vault. It carries
 `type: knowledge-proposal`, `status: proposed`, the metadata embed
