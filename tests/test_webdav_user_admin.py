@@ -444,7 +444,7 @@ def test_the_old_address_redirects_and_nothing_else_answers_outside_the_prefix(a
 def test_every_address_in_the_page_and_script_is_under_the_prefix(api):
     page = api.call("GET", "/admin/webdav/")[1].decode()
     links = re.findall(r'(?:href|src)="([^"]+)"', page)
-    assert len(links) == 2 and all(api.call("GET", link)[0] == 200 for link in links)
+    assert len(links) == 4 and all(api.call("GET", link)[0] == 200 for link in links)
     script = api.call("GET", "/admin/webdav/static/webdav-admin.js")[1].decode()
     assert script.count("/api/v1/") == script.count('"/admin/webdav/api/v1/') > 0
 

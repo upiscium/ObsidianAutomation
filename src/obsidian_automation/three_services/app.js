@@ -29,7 +29,7 @@
     mapping_present:"Vaultフォルダマッピングを先に確認してください",
     connection_probe_failed:"接続先を検証できませんでした",
     github_probe_failed:"GitHub Tokenを検証できませんでした",
-    csrf_rejected:"操作セッションが期限切れです",
+    csrf_rejected:"操作セッションが期限切れです。もう一度実行してください",
     origin_rejected:"アクセス元を検証できませんでした",
     checkpoint_already_initialized:"Checkpointは初期化済みです",
     invalid_request:"入力内容が不正です",
@@ -57,6 +57,20 @@
     target.dataset.state=state;
     target.textContent=label;
   }
+  // Result codes of the Vault settings, as sentences. Anything else keeps its code.
+  const results={
+    activated:"Rootを切り替えました。",enrolled:"検証しました。",saved:"保存しました。",
+    reset:"標準配置に戻しました。",valid:"このフォルダを使えます。"
+  };
+  function resultText(status,reason,undone){
+    if(status==="uncertain")return errors.operation_unavailable+"（"+reason+"）";
+    const done=status==="rolled_back"?undone:results[status];
+    if(!done)return "できませんでした（"+String(reason||status||"unknown")+"）";
+    return done+(reason==="requires_job_reenable"?
+      "自動実行をオフにしました。使うものは、各サービスの設定でオンに戻してください。":"");
+  }
+  const SAVED="保存しました。";
+  const clearSaved=n=>{if($(n+"-dialog-message").textContent===SAVED)msg(n+"-dialog-message","");};
   const describe=s=>errors[s]||("操作できませんでした ("+String(s||"unknown")+")");
   function dateText(v) {
     if(typeof v!=="number"||!Number.isFinite(v)||v<0)return "—";
@@ -103,20 +117,20 @@
     if(n==="snapshot"&&(s==="saved"||s==="no_changes"))
       return x.settings.gitea_write==="verified"&&x.last_run.stage==="verify"
         ?{kind:"ok",label:"保存・検証済み"}
-        :{kind:"unknown",label:"旧接続先の履歴・現接続先は未検証"};
+        :{kind:"unknown",label:"今の接続先は未検証",past:true};
     if(n==="daily"&&s==="published")
       return x.settings.configured===true&&x.last_run.source_matches_current===true
-        ?{kind:"ok",label:"Daily反映済み"}
-        :{kind:"unknown",label:"旧接続先の履歴・現接続先は未検証"};
+        ?{kind:"ok",label:"反映済み"}
+        :{kind:"unknown",label:"今の接続先は未検証",past:true};
     if(n==="core-promotion"&&(s==="promoted"||s==="up_to_date")){
       if(x.settings.configured!==true||x.last_run.source_matches_current!==true)
-        return {kind:"unknown",label:"旧接続先の履歴・現接続先は未検証"};
+        return {kind:"unknown",label:"今の接続先は未検証",past:true};
       if(s==="promoted")
         return x.last_run.receipt_sha256?{kind:"ok",label:"反映・検証済み"}
                                         :{kind:"unknown",label:"結果未検証"};
-      return {kind:"ok",label:"最新・Live照合済み"};
+      return {kind:"ok",label:"最新・照合済み"};
     }
-    if(["failed","publish_failed","conflict","live_drift"].includes(s))return {kind:"error",label:s==="live_drift"?"Live driftを検出":"失敗・競合"};
+    if(["failed","publish_failed","conflict","live_drift"].includes(s))return {kind:"error",label:s==="live_drift"?"Vaultとの違いを検出":s==="conflict"?"競合":"失敗"};
     if(["indeterminate","unconfirmed"].includes(s))return {kind:"unknown",label:"結果不明・要確認"};
     if(s==="preview_ready")return {kind:"unknown",label:"Previewのみ・未反映"};
     if(!x.settings.configured)return {kind:"unknown",label:"未設定"};
@@ -129,7 +143,8 @@
     $(n+"-status").dataset.kind=v.kind;
     msg(n+"-status",v.label);
     msg(n+"-configured",settings.configured?"設定済み":"未設定");
-    msg(n+"-last",r?(runWord(r.status)+" / "+dateText(r.completed??r.created)):"—");
+    $(n+"-configured").dataset.state=settings.configured?"verified":"missing";
+    msg(n+"-last",r?(runWord(r.status)+" / "+dateText(r.completed??r.created)+(v.past?" （前の接続先）":"")):"—");
     msg(n+"-next",settings.enabled?dateText(settings.next_due):"—");
     $(n+"-enabled").disabled=false;
     $(n+"-interval").disabled=false;
@@ -175,8 +190,9 @@
       else{
         delete data[n];
         $(n+"-status").dataset.kind="unknown";
-        msg(n+"-status","状態取得失敗");
-        msg(n+"-configured","—");msg(n+"-last","確認できません");msg(n+"-next","—");
+        msg(n+"-status","状態を取得できません");
+        $(n+"-configured").dataset.state="missing";
+        msg(n+"-configured","—");msg(n+"-last","—");msg(n+"-next","—");
         for(const s of ["enabled","interval","save","run"])$(n+"-"+s).disabled=true;
       }
     });
@@ -235,7 +251,7 @@
         throw Error("stale_settings");
       previewSpecs[n]=sig;
       msg(n+"-preview-result","次の3回："+result.next_slots.map(dateText).join(" / "));
-      note(n,"Preview成功。現在の設定で保存できます。");
+      note(n,"");
     }catch(e){
       delete previewSpecs[n];
       note(n,describe(e.message));
@@ -244,7 +260,7 @@
   async function action(n,kind){
     if(busy)return;
     if(kind==="settings"&&previewSpecs[n]!==JSON.stringify(scheduleRequest(n))){
-      evaWarn("保存する前に、現在の設定をPreviewしてください。\n次の3回の実行時刻を確認してから、SAVEしてください。");
+      evaWarn("先にPreviewを押し、次の3回の実行時刻を確認してから、SAVEしてください。");
       return;
     }
     busy=true;
@@ -257,9 +273,10 @@
         if(scheduleTouched[n])scheduleTouched[n].clear();
         delete previewSpecs[n];
         note(n,"");
+        msg(n+"-dialog-message",SAVED);
       }else{
-        const result=await post("/admin/api/v1/"+n+"/runs",{request_id:requestId()});
-        note(n,"受付 "+result.outcome+" · Run ID "+result.run_id+"。実行結果は別途照合します。");
+        await post("/admin/api/v1/"+n+"/runs",{request_id:requestId()});
+        note(n,"");
       }
     }catch(e){note(n,describe(e.message));}
     finally{busy=false;await refresh();await configuration();}
@@ -369,7 +386,7 @@
     try{
       const result=await post(connectionGroups[group].url+"/verify",{});
       msg(group+"-message",result.field_result==="verified"?
-        "接続を確認しました。項目の横にチェックマークが付きます。":
+        "接続を確認しました。":
         "設定の確認結果："+String(result.field_result??"unknown"));
     }catch(e){msg(group+"-message",describe(e.message));}
     finally{
@@ -383,7 +400,7 @@
     if(!/^[0-9a-f]{40}$/.test(sha)){
       note("core-promotion","基準SHAは40文字の小文字hexで入力してください。");return;
     }
-    if(!confirm("指定コミットでCheckpointを初期化します。Vaultは変更しません。続行しますか？"))return;
+    if(!await (globalThis.askInPage||confirm)("コミット "+sha.slice(0,12)+"… を基準に、Checkpointを初期化します。Vaultは変更しません。","初期化する"))return;
     busy=true;
     invalidatePendingReads();
     try{
@@ -404,10 +421,10 @@
     if(generation!==vaultGeneration)return;
     if(rs[0].status==="fulfilled"){
       const r=rs[0].value;
-      msg("vault-root-active",r.active_label??"未設定");
+      msg("vault-root-active",r.active_label??"");
       fieldState("vault-root-status",r.active_label?"verified":"missing",
                  r.active_label?"✓ 設定済み":"未設定");
-      msg("vault-root-enrolled",r.enrolled?"確認済み":"未確認");
+      msg("vault-root-enrolled",r.enrolled?"検証済み":"");
       fieldState("vault-enrollment-status",r.enrolled?"verified":"missing",
                  r.enrolled?"✓ 検証済み":"未検証");
       const generic=r.provider==="generic_https_path"||
@@ -423,14 +440,15 @@
       $("vault-root-candidate").disabled=generic;
       $("vault-root-rollback").disabled=generic||!r.can_rollback;
     }else{
-      msg("vault-root-active","取得できません");
-      fieldState("vault-root-status","failed","確認できません");
+      msg("vault-root-active","");
+      fieldState("vault-root-status","failed","取得できません");
       fieldState("vault-enrollment-status","failed","確認できません");
       $("vault-root-rollback").disabled=true;
     }
     if(rs[1].status==="fulfilled"){
       const b=rs[1].value;
-      msg("vault-bindings-state",b.state??"不明");
+      msg("vault-bindings-state",{ok:"保存した割り当て",default:"標準配置",pending:"変更が途中",
+        stale_root:"別のRootの割り当て",unreadable:"読み取れません"}[b.state]??b.state??"不明");
       const systemValid=b.system_fixed_under_promotion===true;
       fieldState("vault-bindings-system-status",
         systemValid?"fixed":"failed",
@@ -467,7 +485,10 @@
       msg("vault-root-message","切替前に同じ候補をPreviewしてください。");return;
     }
     if(["activate","rollback"].includes(kind)&&
-       !confirm("Vaultの参照先を変更します。Vault内のファイルは移動せず、各JobをOffにします。既存のCore Promotion Checkpointは再検証が必要です。続行しますか？"))return;
+       !await (globalThis.askInPage||confirm)((kind==="activate"?
+         "Vaultの参照先を「"+($("vault-root-candidate").selectedOptions?.[0]?.textContent??"選んだ候補")+"」に切り替えます。":"Vaultの参照先を、直前のRootに戻します。")+
+         "Vault内のファイルは移動しません。各Jobの自動実行はオフになり、Core PromotionのCheckpointは再検証が必要になります。",
+         kind==="activate"?"切り替える":"戻す"))return;
     busy=true;invalidatePendingReads();
     try{
       const spec={
@@ -491,18 +512,18 @@
             select.add(new Option(c.label,c.handle));
         }
         msg("vault-root-message",status==="ok"?
-          "フォルダ候補を取得しました。検証する候補を選んでください。":
+          (result.candidates?.length?"":"候補フォルダはありません。"):
           "候補を取得できませんでした: "+String(result.reason??status));
       }else if(kind==="preview"){
         previewRootHandle=status==="candidate_valid"?pick:null;
         $("vault-root-activate").disabled=previewRootHandle===null;
         msg("vault-root-message",status==="candidate_valid"?
-          "検証成功。明示的にRoot切替できます。":
-          "Preview: "+String(result.reason??status));
+          "このフォルダに切り替えられます。":
+          "このフォルダは使えません（"+String(result.reason??status)+"）");
       }else{
         previewRootHandle=null;
         $("vault-root-activate").disabled=true;
-        msg("vault-root-message",status+" · "+String(result.reason??""));
+        msg("vault-root-message",resultText(status,result.reason,"直前のRootに戻しました。"));
       }
     }catch(e){msg("vault-root-message",describe(e.message));}
     finally{busy=false;await refresh();await configuration();await vaultRefresh();}
@@ -516,7 +537,11 @@
       msg("vault-bindings-message","この項目をPreviewし直してください。");return;
     }
     if(["save","reset","rollback"].includes(kind)&&
-       !confirm("選択した設定を保存し、必要なJobをOffにします。Vaultのノートは移動しません。続行しますか？"))return;
+       !await (globalThis.askInPage||confirm)((kind==="save"?
+         (role==="daily"?"Daily":"Project")+"のフォルダを「"+value+"」にします。":
+         kind==="reset"?"フォルダの割り当てを、標準配置に戻します。":"フォルダの割り当てを、1つ前に戻します。")+
+         "必要なJobの自動実行はオフになります。Vaultのノートは移動しません。",
+         kind==="save"?"保存する":"戻す"))return;
     busy=true;invalidatePendingReads();
     try{
       const spec={
@@ -543,8 +568,7 @@
           if(kind!=="save")bindingsDirty.clear();
         }
       }
-      msg("vault-bindings-message",String(result.status??"unknown")+
-          " · "+String(result.reason??""));
+      msg("vault-bindings-message",resultText(result.status,result.reason,"直前のMappingに戻しました。"));
     }catch(e){msg("vault-bindings-message",describe(e.message));}
     finally{busy=false;await Promise.all([refresh(),configuration(),vaultRefresh(),connectionRefresh()]);}
   }
@@ -573,7 +597,7 @@
   const openDialog=d=>{if(typeof d.showModal==="function"){if(!d.open)d.showModal();}else d.hidden=false;};
   const closeDialog=d=>{if(typeof d.close==="function")d.close();else d.hidden=true;};
   names.forEach(n=>{
-    $(n+"-config").addEventListener("click",()=>openDialog($(n+"-dialog")));
+    $(n+"-config").addEventListener("click",()=>{clearSaved(n);openDialog($(n+"-dialog"));});
   });
   for(const id of ["eva-warning-close"]){
     $(id).addEventListener("click",()=>closeDialog($("eva-warning")));
@@ -594,6 +618,7 @@
           fieldState(n+"-"+kind+"-state","editing","● 未保存");
           delete previewSpecs[n];
           msg(n+"-preview-result","");
+          clearSaved(n);
         });
       }
     }

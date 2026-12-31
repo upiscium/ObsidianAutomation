@@ -74,8 +74,8 @@
   const uploadButton = text("button", "アップロードして形式を判定", {id: "chat-import-upload", disabled: true});
   const provider = el("select", {id: "chat-import-provider", disabled: true}, Object.keys(LABELS).map(
     (key) => text("option", LABELS[key], {value: key})));
-  const previewButton = text("button", "在庫をプレビュー", {id: "chat-import-preview", className: "outline", disabled: true});
-  const commitButton = text("button", "在庫を確定", {id: "chat-import-commit", disabled: true});
+  const previewButton = text("button", "取り込む内容を確認", {id: "chat-import-preview", className: "outline", disabled: true});
+  const commitButton = text("button", "取り込みを確定", {id: "chat-import-commit", disabled: true});
   const message = text("p", "", {id: "chat-import-message", className: "feedback"});
   const summary = text("dl", "", {id: "chat-import-summary"});
   const panel = el("section", {className: "connections panel", id: "chat-import"}, [
@@ -110,8 +110,8 @@
       const last = scope.last_run;
       rows.push(...row(LABELS[key],
         "会話 " + scope.known_conversations + " 件" +
-        (last ? "（最終: 追加 " + last.added + " / 変更 " + last.changed +
-          " / 変更なし " + last.unchanged + " / 保留 " + last.quarantined_slots + "）" : "")));
+        (last ? "（前回: " + ([["追加", last.added], ["変更", last.changed], ["保留", last.quarantined_slots]]
+          .filter(([, count]) => count).map(([name, count]) => name + " " + count).join(" / ") || "変更なし") + "）" : "")));
     }
     summary.textContent = "";
     for (const node of rows) summary.appendChild(node);
@@ -140,7 +140,7 @@
       provider.value = result.provider;
       setMessage(LABELS[result.provider] + " のエクスポートとして保管しました" +
         "（会話 " + result.counts.conversations + " 件 / 発言 " + result.counts.messages +
-        " 件 / 空の枠 " + result.counts.empty_slots + "）。在庫をプレビューしてください。");
+        " 件 / 空の枠 " + result.counts.empty_slots + "）。");
       fileInput.value = "";
     } catch (e) {
       setMessage(describe(e.message));
@@ -151,12 +151,12 @@
   });
   async function inventory(commit) {
     if (busy) return;
-    if (commit && !confirm(LABELS[provider.value] + " の在庫を確定します。Vaultには書き込みません。")) return;
+    if (commit && !await (globalThis.askInPage||confirm)(LABELS[provider.value] + " の取り込みを確定します。Vaultには書き込みません。", "確定する")) return;
     setBusy(true);
-    setMessage(commit ? "在庫を確定中…" : "プレビュー中…");
+    setMessage(commit ? "取り込みを確定中…" : "内容を確認中…");
     try {
       const result = await postJson("/admin/api/v1/chat-import/inventory", {provider: provider.value, commit});
-      setMessage((commit ? "確定しました: " : "プレビュー: ") + receiptText(result));
+      setMessage((commit ? "確定しました: " : "取り込む内容: ") + receiptText(result));
     } catch (e) {
       setMessage(describe(e.message));
     } finally {

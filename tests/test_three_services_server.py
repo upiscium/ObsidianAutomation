@@ -154,11 +154,23 @@ def test_every_address_in_the_page_and_scripts_is_under_the_prefix():
         page = request(port, "GET", "/admin/")[1].decode()
         links = re.findall(r'(?:href|src)="(/[^"]+)"', page)
         links.remove("/admin/webdav/")
-        assert len(links) == 6
+        assert len(links) == 8
         for link in links:
             code, body = request(port, "GET", link)
-            assert code == 200 and link.startswith("/admin/static/")
+            assert code == 200 and link.startswith(("/admin/static/", "/admin/look/"))
             assert body.count(b'"/api/v1/') == 0
+
+
+def test_the_look_is_served_with_its_fonts_and_nothing_else():
+    with running() as port:
+        for name in ("mincho-headings", "digits-500", "digits-700"):
+            code, headers, body = raw(port, "GET", f"/admin/look/fonts/{name}.woff2",
+                                      [("Host", f"127.0.0.1:{port}")])
+            assert code == 200 and body[:4] == b"wOF2"
+            assert dict(headers)["Content-Type"] == "font/woff2"
+            assert "font-src 'self'" in dict(headers)["Content-Security-Policy"]
+        for name in ("__init__.py", "fonts/OFL-BarlowCondensed.txt"):
+            assert raw(port, "GET", f"/admin/look/{name}", [("Host", f"127.0.0.1:{port}")])[0] == 404
 
 
 def test_a_proxied_name_needs_its_own_https_origin():

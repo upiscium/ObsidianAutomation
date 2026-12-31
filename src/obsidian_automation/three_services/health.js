@@ -9,11 +9,14 @@
     snapshot: "Snapshot（バックアップ）", daily: "GitHub Daily",
     core_promotion: "Core Promotion", knowledge: "Knowledge Gen", project_status: "Project Updater"
   };
+  const LOGGED = ["knowledge", "project_status"]; // these panels have a log
   const REFRESH_MS = 60000;
 
   function el(tag, props) { return Object.assign(document.createElement(tag), props || {}); }
   const when = (seconds) => (typeof seconds === "number")
-    ? new Date(seconds * 1000).toLocaleString("ja-JP") : "記録なし";
+    ? new Date(seconds * 1000).toLocaleString("ja-JP", Object.assign(
+      new Date(seconds * 1000).getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"},
+      {month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"})) : "記録なし";
 
   const banner = el("section", {id: "health-alert", className: "health-alert", hidden: true});
   banner.setAttribute("role", "alert");
@@ -32,11 +35,9 @@
     for (const item of alerting) {
       const name = LABEL[item.service] || item.service;
       banner.appendChild(el("p", {textContent:
-        name + " が " + item.consecutive_failures + " 回連続で失敗しています。" +
-        "失敗の開始: " + when(item.failing_since) + " / 最後の成功: " + when(item.last_success)}));
+        name + "：" + item.consecutive_failures + "回連続（" + when(item.failing_since) + "から）。" +
+        (item.last_success == null ? "成功の記録はありません。" : "最後の成功は" + when(item.last_success) + "。") + (LOGGED.includes(item.service) ? "理由は「ログ」に出ます。" : "")}));
     }
-    banner.appendChild(el("p", {className: "muted",
-      textContent: "各パネルの「直近の実行」で、状態を確認してください。"}));
     banner.hidden = false;
   }
 

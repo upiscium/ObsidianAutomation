@@ -1,0 +1,72 @@
+/* The look shared by the management pages: colours, type, night sky, bar, buttons,
+   inputs, tables and dialogs. Each page adds its own app.css after this file.
+   Red marks what is selected, the main action and anything broken; only broken things get
+   the full red board and the stripes. Orange is lines, headings and cautions. Green is
+   running. A button for something that cannot be undone is never filled. */
+/* size-adjust: the narrow digits are drawn 20% larger, so they sit level with Japanese text. */
+@font-face{font-family:"Look Mincho";src:url("fonts/mincho-headings.woff2") format("woff2");font-weight:800;font-display:swap}
+@font-face{font-family:"Look Digits";src:url("fonts/digits-500.woff2") format("woff2");font-weight:500;font-display:swap;size-adjust:120%}
+@font-face{font-family:"Look Digits";src:url("fonts/digits-700.woff2") format("woff2");font-weight:700;font-display:swap;size-adjust:120%}
+:root{
+  color-scheme:dark;
+  --red:#af0d0d;--warn:#f08724;--control:#9a5a1e;--line:#3d240f;--run:#5ee39b;--rundim:#17402a;
+  --struct:#3a0809;--sky:#060405;--panel:#0b0607;--hover:#1c0a0a;--track:#2a1212;
+  --text:#f4e8dc;--muted:#aaa198;--star:#f4e8dc;
+  --mincho:"Look Mincho","Hiragino Mincho ProN","Yu Mincho","Noto Serif JP","Noto Serif CJK JP",serif;
+  --digits:"Look Digits","Arial Narrow","Noto Sans JP","Hiragino Sans",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{background:var(--sky);-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100vh;position:relative;isolation:isolate;overflow-x:clip;color:var(--text);
+  font:15px/1.6 "Noto Sans JP","Hiragino Sans","Yu Gothic UI",system-ui,sans-serif}
+/* Night sky: dots of different size and spacing, so no pattern shows. Text sits on panels. */
+body::before,body::after{content:"";position:absolute;inset:0;z-index:-2;pointer-events:none}
+body::before{background:
+  radial-gradient(1.4px 1.4px at 22% 31%,#fff 60%,transparent) 0 0/173px 211px,
+  radial-gradient(1px 1px at 71% 12%,#cfcfe6 60%,transparent) 0 0/127px 157px,
+  radial-gradient(1px 1px at 38% 78%,#9c9cc4 60%,transparent) 0 0/89px 113px,
+  radial-gradient(1.8px 1.8px at 83% 64%,#fff 55%,transparent) 0 0/311px 277px,var(--sky)}
+body::after{background:
+  radial-gradient(2.4px 2.4px at 30% 22%,var(--star) 45%,transparent) 0 0/397px 353px,
+  radial-gradient(2px 2px at 68% 71%,var(--star) 45%,transparent) 0 0/461px 409px;
+  animation:twinkle 5s ease-in-out infinite alternate}
+@keyframes twinkle{from{opacity:.25}}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font:800 26px/1.2 var(--mincho)}
+.muted{color:var(--muted);font-size:14px}
+:focus-visible{outline:3px solid var(--text);outline-offset:2px}
+a{color:var(--text)}
+
+/* Buttons: a frame by default; each page fills its main action. */
+button{min-height:44px;padding:0 16px;border:1px solid var(--control);border-radius:0;background:var(--panel);
+  color:var(--text);font:inherit;font-weight:700;cursor:pointer}
+button:hover:not(:disabled){background:var(--hover);border-color:var(--text)}
+button:disabled{border-color:var(--line);background:var(--panel);color:var(--muted);cursor:not-allowed}
+
+input,select{font:inherit;font-size:16px;color:inherit}
+input:not([type=checkbox]),select{display:block;width:100%;min-height:44px;padding:8px 10px;
+  border:1px solid var(--control);border-radius:0;background:var(--sky)}
+input::placeholder{color:var(--muted);opacity:1}
+input[readonly],input:disabled,select:disabled{border-color:var(--line);color:var(--muted)}
+input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--run)}
+input[type=file]{padding:6px}
+input[type=file]::file-selector-button{min-height:30px;margin-inline-end:10px;padding:0 12px;border:1px solid var(--control);
+  border-radius:0;background:var(--panel);color:var(--text);font:inherit;font-size:14px;font-weight:700}
+
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top;overflow-wrap:anywhere}
+th{color:var(--muted);font-weight:400;white-space:nowrap}
+
+/* Dialogs: settings, logs, cautions and the in-page confirmation. */
+dialog{width:min(560px,calc(100vw - 28px));max-width:none;max-height:calc(100vh - 36px);max-height:calc(100dvh - 36px);
+  padding:0 20px 20px;overflow-y:auto;border:1px solid var(--control);border-radius:0;background:var(--panel);color:var(--text)}
+dialog::backdrop{background:rgba(6,4,5,.82)}
+.confirm{--edge:var(--warn);padding:20px 20px 20px 46px;border:2px solid var(--edge)}
+.confirm::before{content:"";position:absolute;inset:0 auto 0 0;width:26px;
+  background:repeating-linear-gradient(-45deg,var(--edge) 0 12px,#000 12px 24px)}
+.confirm p{white-space:pre-line;overflow-wrap:anywhere}
+.confirm .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.confirm button{min-width:112px}
+@media(prefers-reduced-motion:reduce){body::after{animation:none}}

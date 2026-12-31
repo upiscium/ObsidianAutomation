@@ -78,8 +78,8 @@
   const modelsButton = text("button", "モデル一覧を取得", {id: "knowledge-models", className: "outline", type: "button"});
   const fInterval = field("knowledge-interval", "間隔（分、60以上）", {type: "number", min: 60, step: 1});
   const fPerDay = field("knowledge-per-day", "1日の上限（件）", {type: "number", min: 1, max: 100, step: 1});
-  const fPending = field("knowledge-pending", "最大の承認待ち件数", {type: "number", min: 1, max: 1000, step: 1});
-  const fAnchor = field("knowledge-anchor", "基準時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
+  const fPending = field("knowledge-pending", "承認待ちの上限（件）", {type: "number", min: 1, max: 1000, step: 1});
+  const fAnchor = field("knowledge-anchor", "起点時刻（日本時間。空欄＝オンにした時点から）", {type: "time"});
   const saveButton = text("button", "SAVE", {id: "knowledge-save"});
   const closeButton = text("button", "閉じる", {className: "outline", type: "button"});
   const dialogMessage = text("p", "", {id: "knowledge-dialog-message", className: "feedback"});
@@ -87,18 +87,18 @@
     [fEndpoint.node, fModel.node, modelList, el("div", {className: "actions"}, [modelsButton]),
      fInterval.node, fPerDay.node, fPending.node, fAnchor.node]);
   const dialog = el("dialog", {className: "eva-dialog", id: "knowledge-dialog"}, [
-    el("div", {className: "eva-dialog-head"}, [text("span", "CONFIG", {className: "eva-tag"}), text("h2", "Knowledge Gen")]),
+    el("div", {className: "eva-dialog-head"}, [text("span", "設定", {className: "eva-tag"}), text("h2", "Knowledge Gen")]),
     enabledLabel, settingsForm, dialogMessage,
     el("div", {className: "actions"}, [saveButton, closeButton])
   ]);
   const gearButton = el("button", {className: "outline gear", id: "knowledge-config", type: "button"},
     [gearIcon(), text("span", "設定")]);
-  const loadButton = text("button", "会話の一覧を読み込む", {id: "knowledge-load"});
+  const loadButton = text("button", "会話の一覧を読み込む", {id: "knowledge-load", className: "outline"});
   const listBox = el("div", {id: "knowledge-list"});
   const runsBox = el("div", {id: "knowledge-runs"});
   const logClose = text("button", "閉じる", {className: "outline", type: "button"});
   const logDialog = el("dialog", {className: "eva-dialog eva-log", id: "knowledge-log-dialog"}, [
-    el("div", {className: "eva-dialog-head"}, [text("span", "LOG", {className: "eva-tag"}), text("h2", "Knowledge Gen")]),
+    el("div", {className: "eva-dialog-head"}, [text("span", "ログ", {className: "eva-tag"}), text("h2", "Knowledge Gen")]),
     runsBox, el("div", {className: "actions"}, [logClose])
   ]);
   const logButton = text("button", "ログ", {className: "outline", id: "knowledge-log", type: "button"});
@@ -121,12 +121,15 @@
   const openDialog = () => { if (dialog.showModal) { if (!dialog.open) dialog.showModal(); } else dialog.open = true; };
   const closeDialog = () => { if (dialog.close) dialog.close(); else dialog.open = false; };
 
+  const RUNNING = "実行中です。完了まで数分かかることがあります。";
   let busy = false;
   let schedule = null;
   let timer = null;
   const setMessage = (value) => { message.textContent = value; dialogMessage.textContent = value; };
   const when = (seconds) => (typeof seconds === "number")
-    ? new Date(seconds * 1000).toLocaleString("ja-JP") : "-";
+    ? new Date(seconds * 1000).toLocaleString("ja-JP", Object.assign(
+      new Date(seconds * 1000).getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"},
+      {month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"})) : "-";
   const pad = (n) => String(n).padStart(2, "0");
   const clock = (minute) => pad(Math.floor(minute / 60)) + ":" + pad(minute % 60);
   const parseClock = (value) => {
@@ -138,6 +141,7 @@
   function renderStatus(status) {
     schedule = status.schedule;
     busy = status.busy === true;
+    if (!busy && message.textContent === RUNNING) setMessage(""); // it is over
     const rows = [];
     rows.push(...row("定期実行", schedule.enabled ? "オン（次回 " + when(schedule.next_due) + "）" : "オフ"));
     rows.push(...row("今日の提案", schedule.proposed_today + " 件"));
@@ -163,7 +167,7 @@
       const detail = [RUN[run.status] || run.status, run.trigger === "scheduled" ? "定期" : "手動"];
       if (run.file) detail.push(run.file);
       if (run.outcome && run.outcome !== "created") detail.push("(" + run.outcome + ")");
-      if (run.error_code) detail.push(SKIP[run.error_code] || run.error_code);
+      if (run.error_code) detail.push(SKIP[run.error_code] || errors[run.error_code] || run.error_code);
       runsBox.appendChild(text("p", when(run.created) + "  " + detail.join(" / ")));
     }
   }
@@ -182,7 +186,7 @@
         {className: "muted"}));
       return;
     }
-    const counts = Object.keys(data.counts).map((key) => (STATE[key] || key) + " " + data.counts[key]).join(" / ");
+    const counts = Object.keys(data.counts).map((key) => (STATE[key] || key).split("（")[0] + " " + data.counts[key]).join(" / ");
     listBox.appendChild(text("p", "会話 " + data.total + " 件（" + counts + "）" +
       (data.truncated ? "。先頭の一部だけを表示しています" : "")));
     const table = el("table");
@@ -203,12 +207,12 @@
 
   async function start(item) {
     if (busy) return;
-    if (!confirm("この会話から、ローカルLLMで提案を1件作り、Vaultの 04-AI/Proposals/ に新規作成します。" +
-        "既存のファイルは変更しません。よろしいですか。")) return;
+    if (!await (globalThis.askInPage||confirm)("会話 #" + (item.index + 1) + "（" + (PROVIDER[item.provider] || item.provider) + "、" + item.first_day +
+        "）から提案を1件作り、Vaultの 04-AI/Proposals/ に新規作成します。既存のファイルは変更しません。", "提案を作る")) return;
     setMessage("提案を開始しています…");
     try {
       await post("/admin/api/v1/knowledge/runs", {archive: item.archive, index: item.index, part: item.part || 0});
-      setMessage("実行中です。完了まで数分かかることがあります。");
+      setMessage(RUNNING);
     } catch (e) { setMessage(describe(e.message)); }
     await refresh();
   }
@@ -255,9 +259,9 @@
         !/^https?:\/\//.test(body.llm_url) || !body.model) {
       setMessage("値を確認してください（Endpointはhttp(s)のURL、Modelは必須、間隔は60分以上、上限は整数）"); return;
     }
-    if (body.enabled && !(schedule && schedule.enabled) && !confirm("自動実行をオンにします。" +
+    if (body.enabled && !(schedule && schedule.enabled) && !await (globalThis.askInPage||confirm)("自動実行をオンにします。" +
         Math.round(body.interval_seconds / 60) + " 分ごとに、未処理の会話を1件ずつ自動で選び、Vaultに提案を新規作成します（1日 " +
-        body.max_per_day + " 件まで、未承認が " + body.max_pending + " 件以上なら停止）。")) return;
+        body.max_per_day + " 件まで、未承認が " + body.max_pending + " 件以上なら停止）。", "オンにする")) return;
     try {
       await post("/admin/api/v1/knowledge/settings", body);
       settingsForm.dirty = false;

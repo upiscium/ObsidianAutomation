@@ -51,7 +51,7 @@ python -m obsidian_automation.webdav_user_admin \
 ```
 
 The page is at `/admin/webdav/`; its assets and API are under the same prefix
-(`/admin/webdav/static/`, `/admin/webdav/api/v1/`), so a proxy can serve it next to the main
+(`/admin/webdav/static/`, `/admin/webdav/look/`, `/admin/webdav/api/v1/`), so a proxy can serve it next to the main
 management page (`/admin/`). `/`, `/admin`, `/admin/` and `/admin/webdav` answer a temporary
 redirect (302) to it, behind the same login; every other path outside the prefix is `404`.
 
